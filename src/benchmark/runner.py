@@ -314,6 +314,15 @@ class BenchmarkRunner:
 
         pool_stats = pool.get_pool_stats()
 
+        # Effective (I/O-aware) throughput: requests / (CPU_time + misses * disk_latency)
+        cpu_s = duration_ms / 1000.0
+        eff_nvme = total / max(1e-9, cpu_s + cache.misses * 20e-6)
+        eff_ssd = total / max(1e-9, cpu_s + cache.misses * 100e-6)
+        eff_cloud = total / max(1e-9, cpu_s + cache.misses * 500e-6)
+        pool_stats["effective_throughput_nvme_rps"] = eff_nvme
+        pool_stats["effective_throughput_ssd_rps"] = eff_ssd
+        pool_stats["effective_throughput_cloud_rps"] = eff_cloud
+
         ml_acc = None
         if predictor:
             stats = predictor.get_stats()

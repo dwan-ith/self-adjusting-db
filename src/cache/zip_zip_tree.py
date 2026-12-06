@@ -28,7 +28,7 @@ from typing import Optional, Callable, Dict, Any, List
 
 class _Node:
     __slots__ = ("key", "value", "rank", "left", "right",
-                 "access_count", "last_access", "hotness")
+                 "access_count", "last_access", "hotness", "sort_key")
 
     def __init__(self, key: int, value: Any, rank: int):
         self.key = key
@@ -37,8 +37,9 @@ class _Node:
         self.left: Optional["_Node"] = None
         self.right: Optional["_Node"] = None
         self.access_count: int = 1
-        self.last_access: float = time.monotonic()
+        self.last_access: float = 0.0
         self.hotness: float = 0.0           # ML-predicted reuse probability
+        self.sort_key: int = key            # BST ordering key (page_id or packed utility)
 
 
 def _geometric_rank() -> int:
@@ -304,18 +305,28 @@ class ZipZipTreeCache:
 
 class ZipZipTreeRLCache(ZipZipTreeCache):
     """
-    Self-adjusting Zip-Zip Tree buffer cache with online Ghost-Regret
-    Reinforcement Learning (LeCaR-style) eviction policy selection.
+    Self-adjusting Zip-Zip Tree buffer cache with Full-Information
+    Ghost-Regret RL (Hedge + Counterfactual Regret) and RL-Gated Admission.
 
-    Maintains the Zip-Zip Tree as the primary self-adjusting index structure
-    while an online RL agent dynamically balances eviction experts:
-      - 'recency'  : O(1) LRU eviction (rapidly flushes stale pages on shift)
-      - 'zip_freq' : Frequency + Zip-Zip geometric rank utility (wins on skew)
-      - 'ml_reuse' : (optional 3rd arm when use_ml=True) Decayed ML hotness
+    Key architectural role of the Zip-Zip Tree:
+      The Zip-Zip Tree is keyed by packed page utility
+          sort_key = (access_count << 52) | (last_access << 24) | page_id
+      making the tree itself an O(log n) self-adjusting priority eviction
+      index using iterative Tarjan-Levy-Timmel unzip/zip operations:
+        - Finding the lowest-utility ('zip_freq') victim is an O(log n)
+          left-spine walk (replacing the O(n) scan).
+        - Every cache hit re-keys and promotes the node rightward away from
+          the eviction frontier in O(log n).
+        - Finding the 'recency' victim is O(1) via a synchronized OrderedDict.
 
-    Per-expert ghost histories provide delayed regret feedback whenever a
-    recently evicted page is requested again, shifting weights via
-    Multiplicative Weights within tens of requests.
+    Full-Information RL & Admission:
+      - On every eviction disagreement, BOTH experts' candidate victims are
+        tracked (real ghost list for the chosen expert, counterfactual watch
+        list for the non-chosen expert), eliminating bandit oscillation.
+      - A Count-Min Sketch tracks historical frequencies of non-resident
+        pages and drives an RL-gated admission filter (active when frequency
+        dominates or a sequential scan is detected; automatically opened
+        during hotspot phase shifts when recency dominates).
     """
 
     def __init__(
@@ -325,7 +336,7 @@ class ZipZipTreeRLCache(ZipZipTreeCache):
         learning_rate: float = 0.45,
         discount_base: float = 0.005,
         min_weight: float = 0.05,
-        ghost_multiplier: float = 1.0,
+        ghost_multiplier: float = 2.0,
         seed: int = 42,
         log_interval: int = 100,
     ):
@@ -349,47 +360,216 @@ class ZipZipTreeRLCache(ZipZipTreeCache):
         # O(1) recency tracking synchronized with the Zip-Zip Tree
         self._recency_order: OrderedDict = OrderedDict()
 
+    @staticmethod
+    def _pack_utility(access_count: int, last_access: int, page_id: int) -> int:
+        return (access_count << 52) | ((last_access & 0xFFFFFFF) << 24) | (page_id & 0xFFFFFF)
+
+    # ------------------------------------------------------------------
+    # Iterative O(log n) Zip-Zip Tree operations (keyed by node.sort_key)
+    # ------------------------------------------------------------------
+
+    def _zz_insert(self, x: _Node) -> None:
+        """Iterative Tarjan-Levy-Timmel Zip-Zip Tree insert (unzip)."""
+        x_key = x.sort_key
+        x_rank = x.rank
+        x.left = None
+        x.right = None
+
+        cur = self._root
+        prev = None
+        while cur is not None and (
+            cur.rank > x_rank or (cur.rank == x_rank and cur.sort_key < x_key)
+        ):
+            prev = cur
+            if x_key < cur.sort_key:
+                cur = cur.left
+            else:
+                cur = cur.right
+
+        if prev is None:
+            self._root = x
+        elif x_key < prev.sort_key:
+            prev.left = x
+        else:
+            prev.right = x
+
+        if cur is None:
+            return
+
+        # Iterative unzip of subtree rooted at `cur` around `x`
+        p = cur
+        if p.sort_key < x_key:
+            x.left = p
+            left_tail = p
+            right_tail = None
+        else:
+            x.right = p
+            right_tail = p
+            left_tail = None
+
+        while p is not None:
+            if p.sort_key < x_key:
+                while p is not None and p.sort_key < x_key:
+                    left_tail = p
+                    p = p.right
+                left_tail.right = None
+                if p is not None:
+                    if right_tail is None:
+                        x.right = p
+                    else:
+                        right_tail.left = p
+            else:
+                while p is not None and p.sort_key > x_key:
+                    right_tail = p
+                    p = p.left
+                right_tail.left = None
+                if p is not None:
+                    if left_tail is None:
+                        x.left = p
+                    else:
+                        left_tail.right = p
+
+    def _zz_delete(self, target_key: int) -> None:
+        """Iterative Tarjan-Levy-Timmel Zip-Zip Tree delete (zip)."""
+        cur = self._root
+        prev = None
+        while cur is not None and cur.sort_key != target_key:
+            prev = cur
+            if target_key < cur.sort_key:
+                cur = cur.left
+            else:
+                cur = cur.right
+
+        if cur is None:
+            return
+
+        p = cur.left
+        q = cur.right
+        if p is None:
+            replacement = q
+        elif q is None:
+            replacement = p
+        else:
+            if p.rank >= q.rank:
+                replacement = p
+                tail = p
+                p = p.right
+                side = 1
+            else:
+                replacement = q
+                tail = q
+                q = q.left
+                side = 0
+            while p is not None and q is not None:
+                if p.rank >= q.rank:
+                    if side == 0:
+                        tail.left = p
+                    else:
+                        tail.right = p
+                    tail = p
+                    p = p.right
+                    side = 1
+                else:
+                    if side == 0:
+                        tail.left = q
+                    else:
+                        tail.right = q
+                    tail = q
+                    q = q.left
+                    side = 0
+            rem = p if p is not None else q
+            if side == 0:
+                tail.left = rem
+            else:
+                tail.right = rem
+
+        if prev is None:
+            self._root = replacement
+        elif prev.left is cur:
+            prev.left = replacement
+        else:
+            prev.right = replacement
+
+        cur.left = None
+        cur.right = None
+
+    def _zz_min_key(self) -> Optional[int]:
+        """O(log n) leftmost-node lookup = lowest-utility ('zip_freq') victim."""
+        cur = self._root
+        if cur is None:
+            return None
+        while cur.left is not None:
+            cur = cur.left
+        return cur.key
+
+    # ------------------------------------------------------------------
+    # Public Cache API
+    # ------------------------------------------------------------------
+
     def access(self, page_id: int, value: Any = None) -> bool:
         """
         Access a page in the RL-assisted Zip-Zip Tree cache.
         Returns True on hit, False on miss.
         """
-        self._logical_clock += 1
+        clock = self._logical_clock + 1
+        self._logical_clock = clock
         self._last_evicted = []
+        agent = self.rl_agent
+        agent.record_frequency(page_id)
 
-        if page_id in self._node_map:
+        node = self._node_map.get(page_id)
+        if node is not None:
             self._hits += 1
-            node = self._node_map[page_id]
+            # Re-key node in the Zip-Zip Tree (self-adjust away from eviction frontier)
+            self._zz_delete(node.sort_key)
             node.access_count += 1
-            node.last_access = self._logical_clock
+            node.last_access = clock
+            node.sort_key = self._pack_utility(node.access_count, clock, page_id)
+            self._zz_insert(node)
+
             self._recency_order.move_to_end(page_id)
-
-            # Zip-Zip Tree self-adjustment on hit
-            if random.random() < 0.5:
-                node.rank += 1
-                self._root = self._delete_node(self._root, page_id)
-                node.left = None
-                node.right = None
-                self._root = self._insert_node(self._root, node)
-
-            self.rl_agent.observe_hit(page_id, self._logical_clock)
+            agent.observe_hit(page_id, clock)
             return True
 
-        # Cache miss: check ghost histories for eviction regret & update RL weights
+        # Cache miss: check real ghosts for regret & scan detector
         self._misses += 1
-        penalized_expert = self.rl_agent.observe_miss(page_id, self._logical_clock)
+        penalized_expert = agent.observe_miss(page_id, clock)
+        was_ghost_hit = penalized_expert is not None
 
         if self._size >= self.capacity:
-            self._evict_rl()
+            # Compute both experts' candidate victims in O(1) + O(log n)
+            rec_cand = next(iter(self._recency_order))
+            freq_cand = self._zz_min_key()
+            candidates = {"recency": rec_cand, "zip_freq": freq_cand}
+            if self.use_ml and self._predictor is not None:
+                candidates["ml_reuse"] = self._choose_ml_victim()
 
+            expert = agent.select_expert()
+            victim_key = candidates.get(expert, freq_cand)
+
+            # RL-gated admission filter: bypass cold newcomers / scan pollution
+            if victim_key is not None and not agent.should_admit(
+                page_id, victim_key, was_ghost_hit
+            ):
+                agent.record_bypass(page_id, clock)
+                return False
+
+            if victim_key is not None:
+                victim_node = self._node_map.pop(victim_key)
+                self._zz_delete(victim_node.sort_key)
+                self._recency_order.pop(victim_key, None)
+                self._size -= 1
+                self._last_evicted.append(victim_key)
+                agent.record_eviction(victim_key, expert, clock, candidates)
+
+        # Admit new page into the utility-keyed Zip-Zip Tree
         new_node = _Node(page_id, value, _geometric_rank())
-        new_node.last_access = self._logical_clock
-        if penalized_expert is not None:
-            # Ghost-hit promotion: page was recently evicted and requested again,
-            # so admit it as warm (access_count=2) and bump its Zip-Zip rank.
+        new_node.last_access = clock
+        if was_ghost_hit:
             new_node.access_count = 2
             new_node.rank += 1
-        self._root = self._insert_node(self._root, new_node)
+        new_node.sort_key = self._pack_utility(new_node.access_count, clock, page_id)
+        self._zz_insert(new_node)
         self._node_map[page_id] = new_node
         self._recency_order[page_id] = None
         self._size += 1
@@ -397,53 +577,23 @@ class ZipZipTreeRLCache(ZipZipTreeCache):
 
     def evict_page(self, page_id: int) -> bool:
         """Explicitly evict a specific page."""
-        removed = super().evict_page(page_id)
-        if removed:
-            self._recency_order.pop(page_id, None)
-        return removed
+        node = self._node_map.pop(page_id, None)
+        if node is None:
+            return False
+        self._zz_delete(node.sort_key)
+        self._recency_order.pop(page_id, None)
+        self._size -= 1
+        return True
 
-    def _evict_rl(self) -> None:
-        """Select an eviction expert via the RL agent and evict its victim."""
-        if not self._node_map:
-            return
-
-        expert = self.rl_agent.select_expert()
-        victim_key = self._choose_victim(expert)
-
-        if victim_key is not None:
-            self._root = self._delete_node(self._root, victim_key)
-            del self._node_map[victim_key]
-            self._recency_order.pop(victim_key, None)
-            self._size -= 1
-            self._last_evicted.append(victim_key)
-            self.rl_agent.record_eviction(victim_key, expert, self._logical_clock)
-
-    def _choose_victim(self, expert: str) -> Optional[int]:
-        if expert == "recency":
-            # O(1) least-recently-used page
-            return next(iter(self._recency_order))
-
-        if expert == "ml_reuse" and self.use_ml and self._predictor is not None:
-            victim_key = None
-            victim_score = float("inf")
-            for key, node in self._node_map.items():
-                logical_age = max(1, self._logical_clock - int(node.last_access))
-                decay = 1.0 / (1.0 + math.log1p(logical_age / max(1.0, self.capacity * 0.25)))
-                score = node.hotness * decay
-                if score < victim_score:
-                    victim_score = score
-                    victim_key = key
-            return victim_key
-
-        # Default expert: 'zip_freq' — lowest access frequency,
-        # tie-broken by oldest last_access so cold ties flush cleanly
-        # without random initial tree ranks protecting one-hit wonders.
+    def _choose_ml_victim(self) -> Optional[int]:
         victim_key = None
-        victim_tuple = (float("inf"), float("inf"))
+        victim_score = float("inf")
         for key, node in self._node_map.items():
-            cand = (node.access_count, node.last_access)
-            if cand < victim_tuple:
-                victim_tuple = cand
+            logical_age = max(1, self._logical_clock - int(node.last_access))
+            decay = 1.0 / (1.0 + math.log1p(logical_age / max(1.0, self.capacity * 0.25)))
+            score = node.hotness * decay
+            if score < victim_score:
+                victim_score = score
                 victim_key = key
         return victim_key
 

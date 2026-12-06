@@ -119,3 +119,49 @@ class TestZipZipTreeRLCache:
         assert cache.contains(2)
         assert cache.contains(3)
         assert not cache.contains(1)
+
+    def test_counterfactual_regret_on_hit(self):
+        """Non-chosen expert gets counterfactual regret when its candidate gets a hit."""
+        agent = GhostRegretRLAgent(capacity=16, learning_rate=0.5)
+        # zip_freq was chosen and evicted 10; recency would have evicted 20
+        agent.record_eviction(
+            page_id=10, expert="zip_freq", clock=5,
+            other_candidates={"recency": 20, "zip_freq": 10},
+        )
+        # Page 20 stayed in cache and gets a hit at clock 7 -> recency is penalized!
+        agent.observe_hit(page_id=20, clock=7)
+        assert agent.weights["recency"] < 0.5
+        assert agent.weights["zip_freq"] > 0.5
+
+    def test_iterative_zip_zip_tree_invariants(self):
+        """Iterative insert/delete/re-key must preserve BST on sort_key and heap on rank."""
+        gen = WorkloadGenerator(n_pages=200, n_requests=2000, seed=7)
+        cache = ZipZipTreeRLCache(capacity=32, seed=7)
+        for pid, _, _ in gen.get_trace("mixed"):
+            cache.access(pid)
+
+        seen = []
+        def verify(node, lo, hi):
+            if node is None:
+                return
+            assert lo < node.sort_key < hi
+            if node.left is not None:
+                assert node.rank >= node.left.rank
+            if node.right is not None:
+                assert node.rank >= node.right.rank
+            seen.append(node.key)
+            verify(node.left, lo, node.sort_key)
+            verify(node.right, node.sort_key, hi)
+
+        verify(cache._root, -1, 1 << 120)
+        assert len(seen) == cache._size == len(cache._node_map) == len(cache._recency_order)
+        assert cache._size <= 32
+
+    def test_sequential_scan_resistance(self):
+        """Scan detector + admission gate should preserve a subset on looping scans."""
+        gen = WorkloadGenerator(n_pages=500, n_requests=2500, seed=42)
+        cache = ZipZipTreeRLCache(capacity=64, seed=42)
+        for pid, _, _ in gen.get_trace("sequential"):
+            cache.access(pid)
+        assert cache.hit_rate > 0.03
+        assert cache.rl_agent.get_stats()["bypasses"] > 0
