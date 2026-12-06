@@ -24,7 +24,7 @@ from typing import Any, Dict, List, Optional, Tuple
 # Ensure src is importable when run from project root
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
-from src.cache import ZipZipTreeCache, LRUKCache, ARCCache, WTinyLFUCache
+from src.cache import ZipZipTreeCache, ZipZipTreeRLCache, LRUKCache, ARCCache, WTinyLFUCache
 from src.cache.buffer_pool import BufferPoolManager
 from src.ml.feature_extractor import PageFeatureExtractor
 from src.ml.online_learner import OnlineReusePredictor
@@ -35,14 +35,15 @@ from src.db.nosql import NoSQLTraceStore
 
 
 POLICIES = {
-    "zip_zip_tree": (ZipZipTreeCache, {"use_ml": False}),
-    "zip_zip_tree_ml": (ZipZipTreeCache, {"use_ml": True}),
-    "lru_k":         (LRUKCache,        {"k": 2}),
-    "arc":           (ARCCache,         {}),
-    "wtinylfu":      (WTinyLFUCache,    {}),
+    "zip_zip_tree":    (ZipZipTreeCache,   {"use_ml": False}),
+    "zip_zip_tree_ml": (ZipZipTreeCache,   {"use_ml": True}),
+    "zip_zip_tree_rl": (ZipZipTreeRLCache, {"learning_rate": 0.45, "discount_base": 0.005}),
+    "lru_k":           (LRUKCache,         {"k": 2}),
+    "arc":             (ARCCache,          {}),
+    "wtinylfu":        (WTinyLFUCache,     {}),
 }
 
-WORKLOADS = ["random", "sequential", "zipfian", "hot_page", "changing_hotspot"]
+WORKLOADS = ["random", "sequential", "zipfian", "hot_page", "changing_hotspot", "mixed"]
 
 # Log every Nth access event to RDBMS (to avoid millions of rows)
 EVENT_SAMPLE_RATE = 100
@@ -102,7 +103,8 @@ class BenchmarkRunner:
                                 seed, wl_id, workload_kwargs)
 
         # 2. Build cache + buffer pool
-        use_ml = (ml_type is not None) or policy.endswith("_ml")
+        is_rl = (policy == "zip_zip_tree_rl") or (ml_type == "rl")
+        use_ml = (ml_type in ("online", "rf")) or policy.endswith("_ml")
         cache = self._build_cache(policy, cache_size)
         pool = BufferPoolManager(cache, simulate_io=self.simulate_io)
 
@@ -124,14 +126,15 @@ class BenchmarkRunner:
                 )
 
         # 4. Register run
-        policy_base = policy.replace("_ml", "")
+        policy_base = policy.replace("_ml", "").replace("_rl", "")
+        db_ml_type = "rl" if (is_rl and ml_type is None) else ml_type
         run_id = self.db.start_run(
             workload_id=wl_id,
             policy_id=self._policy_ids.get(policy,
                       self._policy_ids.get(policy_base, 1)),
             cache_size=cache_size,
-            use_ml=use_ml,
-            ml_type=ml_type,
+            use_ml=(use_ml or is_rl),
+            ml_type=db_ml_type,
         )
 
         # 5. Replay trace
@@ -151,22 +154,24 @@ class BenchmarkRunner:
         for seq, (page_id, table_name, access_type) in enumerate(trace):
             t0 = time.monotonic()
 
-            # ML feature extraction
+            # ML feature extraction (predict before/after fetch so new nodes get scored)
+            hotness = None
             if extractor:
                 extractor.record_access(page_id)
                 feat = extractor.get_features(page_id)
                 if predictor:
                     predictor.observe_access(page_id, feat, clock)
-                    # Update hotness in cache
-                    if hasattr(cache, "update_hotness") and feat is not None:
+                    if feat is not None:
                         hotness = (predictor.predict_hotness(page_id, feat)
                                    if hasattr(predictor, "predict_hotness")
                                    and "page_id" in predictor.predict_hotness.__code__.co_varnames
-                                   else predictor.predict_hotness(feat)
-                                   if feat is not None else 0.5)
-                        cache.update_hotness(page_id, hotness)
+                                   else predictor.predict_hotness(feat))
 
             pool.fetch_page(page_id, table_name)
+
+            # Update hotness AFTER fetch_page so newly admitted pages are scored
+            if hotness is not None and hasattr(cache, "update_hotness"):
+                cache.update_hotness(page_id, hotness)
 
             # Accurate hit tracking from cache stats delta
             if seq == 0:
@@ -225,6 +230,9 @@ class BenchmarkRunner:
             "n_requests": n_requests,
             **metrics,
         }
+        if hasattr(cache, "rl_agent"):
+            result["rl_weight_history"] = cache.rl_agent.weight_history
+            result["rl_stats"] = cache.rl_agent.get_stats()
         self._log(f"  Hit rate: {metrics['hit_rate']:.4f}  "
                   f"Throughput: {metrics['throughput_rps']:.0f} req/s  "
                   f"Duration: {duration_ms:.0f}ms")

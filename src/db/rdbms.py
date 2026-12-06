@@ -105,7 +105,7 @@ CREATE TABLE IF NOT EXISTS BENCHMARK_RUN (
     policy_id       INTEGER NOT NULL REFERENCES CACHE_POLICY(policy_id) ON DELETE RESTRICT,
     cache_size      INTEGER NOT NULL CHECK (cache_size > 0),
     use_ml          INTEGER NOT NULL DEFAULT 0 CHECK (use_ml IN (0, 1)),
-    ml_type         TEXT    DEFAULT NULL CHECK (ml_type IS NULL OR ml_type IN ('online','rf')),
+    ml_type         TEXT    DEFAULT NULL CHECK (ml_type IS NULL OR ml_type IN ('online','rf','rl')),
     start_time      TEXT    NOT NULL DEFAULT (datetime('now')),
     end_time        TEXT,
     duration_ms     REAL,
@@ -283,7 +283,7 @@ class RDBMSManager:
 
     VALID_PAGE_TYPES = {"data", "index", "overflow", "free"}
     VALID_STATUSES = {"running", "completed", "failed"}
-    VALID_ML_TYPES = {None, "online", "rf"}
+    VALID_ML_TYPES = {None, "online", "rf", "rl"}
     VALID_ACCESS_TYPES = {"read", "write"}
 
     def __init__(self, db_path: str = "data/results/benchmark.db"):

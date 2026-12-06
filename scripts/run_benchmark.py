@@ -43,8 +43,8 @@ def parse_args():
                    help="Number of access requests (default: 50000)")
     p.add_argument("--seed", type=int, default=42,
                    help="Random seed (default: 42)")
-    p.add_argument("--ml-type", choices=["online", "rf"], default=None,
-                   help="ML predictor type (default: none)")
+    p.add_argument("--ml-type", choices=["online", "rf", "rl"], default=None,
+                   help="ML/RL predictor type (default: none)")
     p.add_argument("--all", action="store_true",
                    help="Run full matrix: all policies × all workloads")
     p.add_argument("--db-path", default="data/results/benchmark.db",

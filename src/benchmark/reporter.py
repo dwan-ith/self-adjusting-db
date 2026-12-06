@@ -30,6 +30,7 @@ import seaborn as sns
 POLICY_COLORS = {
     "zip_zip_tree":    "#2196F3",   # blue
     "zip_zip_tree_ml": "#00BCD4",   # cyan
+    "zip_zip_tree_rl": "#E91E63",   # magenta (RL)
     "lru_k":           "#FF9800",   # orange
     "arc":             "#4CAF50",   # green
     "wtinylfu":        "#9C27B0",   # purple
@@ -41,6 +42,7 @@ WORKLOAD_MARKERS = {
     "zipfian":          "^",
     "hot_page":         "D",
     "changing_hotspot": "P",
+    "mixed":            "*",
 }
 
 
@@ -71,6 +73,9 @@ class BenchmarkReporter:
         saved["latency"] = self._plot_latency(data, save_prefix)
         saved["adaptability"] = self._plot_adaptability(data, save_prefix)
         saved["radar"] = self._plot_radar(data, save_prefix)
+        rl_plot = self._plot_rl_weights(results, save_prefix)
+        if rl_plot:
+            saved["rl_weights"] = rl_plot
 
         print(f"\n[Reporter] Saved {len(saved)} output files to {self.results_dir}/")
         for k, v in saved.items():
@@ -270,6 +275,64 @@ class BenchmarkReporter:
         ax.legend(loc="upper right", bbox_to_anchor=(1.3, 1.1), fontsize=9)
         plt.tight_layout()
         path = os.path.join(self.results_dir, f"{prefix}_radar.png")
+        fig.savefig(path, dpi=150, bbox_inches="tight")
+        plt.close(fig)
+        return path
+
+    def _plot_rl_weights(self, results: List[Dict], prefix: str) -> Optional[str]:
+        """Plot RL expert weight evolution over time for RL runs."""
+        rl_runs = [r for r in (results or []) if r.get("rl_weight_history")]
+        if not rl_runs:
+            return None
+
+        # Prioritize changing_hotspot and mixed if present, otherwise plot up to 4 runs
+        priority = ["changing_hotspot", "mixed", "zipfian", "hot_page"]
+        rl_runs.sort(key=lambda r: priority.index(r.get("workload", ""))
+                     if r.get("workload", "") in priority else 99)
+        rl_runs = rl_runs[:4]
+
+        n = len(rl_runs)
+        fig, axes = plt.subplots(n, 1, figsize=(10, 3.2 * n), sharex=False)
+        if n == 1:
+            axes = [axes]
+
+        expert_colors = {
+            "recency":  "#E91E63",
+            "zip_freq": "#2196F3",
+            "ml_reuse": "#00BCD4",
+        }
+
+        for ax, run in zip(axes, rl_runs):
+            hist = run["rl_weight_history"]
+            clocks = [pt[0] for pt in hist]
+            experts = list(hist[0][1].keys())
+            for exp in experts:
+                ws = [pt[1][exp] for pt in hist]
+                ax.plot(clocks, ws, label=f"w({exp})",
+                        color=expert_colors.get(exp, "#666"), linewidth=2)
+
+            wl = run.get("workload", "unknown")
+            n_req = run.get("n_requests", clocks[-1] if clocks else 0)
+            # Mark phase boundaries for changing_hotspot (5 phases) or mixed (4 phases)
+            if wl == "changing_hotspot" and n_req > 0:
+                for p in range(1, 5):
+                    ax.axvline(p * (n_req / 5), color="gray", linestyle="--",
+                               alpha=0.5, linewidth=1)
+            elif wl == "mixed" and n_req > 0:
+                for p in range(1, 4):
+                    ax.axvline(p * (n_req / 4), color="gray", linestyle="--",
+                               alpha=0.5, linewidth=1)
+
+            hr = run.get("hit_rate", 0.0)
+            ax.set_title(f"RL Policy Weight Evolution — {wl} (Hit Rate: {hr:.2%})")
+            ax.set_ylabel("Expert Weight")
+            ax.set_ylim(0, 1.05)
+            ax.legend(loc="upper right", fontsize=8)
+            ax.grid(alpha=0.3)
+
+        axes[-1].set_xlabel("Access Clock (requests)")
+        plt.tight_layout()
+        path = os.path.join(self.results_dir, f"{prefix}_rl_weights.png")
         fig.savefig(path, dpi=150, bbox_inches="tight")
         plt.close(fig)
         return path
