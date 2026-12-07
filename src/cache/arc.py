@@ -27,6 +27,11 @@ class ARCCache:
         self._B2: OrderedDict = OrderedDict()   # ghost T2
         self._hits = 0
         self._misses = 0
+        self._last_evicted: list = []
+
+    @property
+    def last_evicted(self) -> list:
+        return list(self._last_evicted)
 
     @property
     def hits(self):
@@ -42,6 +47,7 @@ class ARCCache:
         return self._hits / total if total > 0 else 0.0
 
     def access(self, page_id: int, value: Any = None) -> bool:
+        self._last_evicted = []
         # Case 1: Cache hit in T1 or T2
         if page_id in self._T1:
             self._hits += 1
@@ -90,7 +96,8 @@ class ARCCache:
                 self._replace(page_id)
             else:
                 if self._T1:
-                    self._T1.popitem(last=False)
+                    evict_id, _ = self._T1.popitem(last=False)
+                    self._last_evicted.append(evict_id)
         elif t1_b1_len < self.capacity and t1_t2_len >= self.capacity:
             if t1_t2_len + len(self._B1) + len(self._B2) >= 2 * self.capacity:
                 if self._B2:
@@ -108,10 +115,12 @@ class ARCCache:
             # Evict LRU of T1 to B1
             evict_id, _ = self._T1.popitem(last=False)
             self._B1[evict_id] = None
+            self._last_evicted.append(evict_id)
         else:
             if self._T2:
                 evict_id, _ = self._T2.popitem(last=False)
                 self._B2[evict_id] = None
+                self._last_evicted.append(evict_id)
 
     def contains(self, page_id: int) -> bool:
         return page_id in self._T1 or page_id in self._T2
@@ -132,3 +141,4 @@ class ARCCache:
     def reset_stats(self):
         self._hits = 0
         self._misses = 0
+        self._last_evicted = []

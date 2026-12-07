@@ -27,6 +27,11 @@ class LRUKCache:
         self._cold: OrderedDict = OrderedDict()
         self._hits = 0
         self._misses = 0
+        self._last_evicted: list = []
+
+    @property
+    def last_evicted(self) -> list:
+        return list(self._last_evicted)
 
     @property
     def hits(self):
@@ -43,6 +48,7 @@ class LRUKCache:
 
     def access(self, page_id: int, value: Any = None) -> bool:
         now = time.monotonic()
+        self._last_evicted = []
         hit = page_id in self._cache
 
         if hit:
@@ -82,6 +88,7 @@ class LRUKCache:
             del self._cold[victim]
             del self._cache[victim]
             del self._history[victim]
+            self._last_evicted.append(victim)
             return
 
         # Evict the warm page with the smallest backward K-distance
@@ -103,6 +110,7 @@ class LRUKCache:
         if victim is not None:
             del self._cache[victim]
             del self._history[victim]
+            self._last_evicted.append(victim)
 
     def get_stats(self) -> Dict:
         return {
@@ -117,3 +125,4 @@ class LRUKCache:
     def reset_stats(self):
         self._hits = 0
         self._misses = 0
+        self._last_evicted = []

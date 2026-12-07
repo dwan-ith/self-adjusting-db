@@ -79,6 +79,11 @@ class WTinyLFUCache:
         self._sketch = _CountMinSketch(self.capacity)
         self._hits = 0
         self._misses = 0
+        self._last_evicted: list = []
+
+    @property
+    def last_evicted(self) -> list:
+        return list(self._last_evicted)
 
     @property
     def hits(self):
@@ -97,6 +102,7 @@ class WTinyLFUCache:
         return len(self._window) + len(self._protected) + len(self._probation)
 
     def access(self, page_id: int, value: Any = None) -> bool:
+        self._last_evicted = []
         self._sketch.add(page_id)
 
         if page_id in self._window:
@@ -150,7 +156,12 @@ class WTinyLFUCache:
             if cand_freq > vict_freq:
                 del self._probation[victim_id]
                 self._probation[candidate_id] = candidate_val
-        # else: candidate rejected (not admitted to main)
+                self._last_evicted.append(victim_id)
+            else:
+                # Candidate rejected by TinyLFU admission gate (evicted from window)
+                self._last_evicted.append(candidate_id)
+        else:
+            self._last_evicted.append(candidate_id)
 
     def contains(self, page_id: int) -> bool:
         return (page_id in self._window or
@@ -173,3 +184,4 @@ class WTinyLFUCache:
     def reset_stats(self):
         self._hits = 0
         self._misses = 0
+        self._last_evicted = []
