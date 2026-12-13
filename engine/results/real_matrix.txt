@@ -1,0 +1,72 @@
+szz      ycsb-a     2.0%      5254 ops/s  mean   189.8 us  p50     2.2  p99   1495.3  p99.9   2487.1  reads/op 0.669 (8661 B)  writes/op 0.227 (4059 B)  dram 2.7/2.7 MB  a=0.90 hot=8528
+btree    ycsb-a     2.0%      5192 ops/s  mean   192.0 us  p50   155.0  p99   1195.6  p99.9   1924.0  reads/op 1.111 (4552 B)  writes/op 0.391 (1603 B)  dram 2.7/2.7 MB  -
+twotree  ycsb-a     2.0%      7749 ops/s  mean   128.7 us  p50     1.1  p99   1229.8  p99.9   1889.9  reads/op 0.843 (3451 B)  writes/op 0.281 (1155 B)  dram 2.7/2.7 MB  a=0.50 p=0.10
+szz      ycsb-b     2.0%      8738 ops/s  mean   114.2 us  p50     0.9  p99    807.4  p99.9   1913.3  reads/op 0.669 (8661 B)  writes/op 0.068 (903 B)  dram 2.7/2.7 MB  a=0.90 hot=8528
+btree    ycsb-b     2.0%      7632 ops/s  mean   130.6 us  p50   108.2  p99    772.0  p99.9   1374.5  reads/op 1.111 (4552 B)  writes/op 0.043 (177 B)  dram 2.7/2.7 MB  -
+twotree  ycsb-b     2.0%      6714 ops/s  mean   148.4 us  p50     1.5  p99   1081.5  p99.9   1717.4  reads/op 0.899 (3684 B)  writes/op 0.115 (473 B)  dram 2.7/2.7 MB  a=0.50 p=0.10
+szz      ycsb-c     2.0%      6466 ops/s  mean   154.1 us  p50     1.4  p99   1316.8  p99.9   2230.1  reads/op 0.669 (8661 B)  writes/op 0.051 (541 B)  dram 2.7/2.7 MB  a=0.90 hot=8528
+btree    ycsb-c     2.0%      5807 ops/s  mean   171.5 us  p50   144.1  p99   1140.7  p99.9   1481.8  reads/op 1.111 (4552 B)  writes/op 0.000 (3 B)  dram 2.7/2.7 MB  -
+twotree  ycsb-c     2.0%      7097 ops/s  mean   140.4 us  p50     0.9  p99    766.3  p99.9   1699.8  reads/op 0.904 (3702 B)  writes/op 0.095 (391 B)  dram 2.7/2.7 MB  a=0.50 p=0.10
+szz      ycsb-d     2.0%      5433 ops/s  mean   183.6 us  p50    84.4  p99   1410.5  p99.9   2046.0  reads/op 1.048 (17275 B)  writes/op 0.086 (583 B)  dram 2.7/2.7 MB  a=0.90 hot=9279
+btree    ycsb-d     2.0%     13343 ops/s  mean    74.6 us  p50     4.2  p99    358.8  p99.9   1319.2  reads/op 0.610 (2498 B)  writes/op 0.003 (16 B)  dram 2.7/2.7 MB  -
+twotree  ycsb-d     2.0%     11586 ops/s  mean    86.0 us  p50     1.8  p99    487.0  p99.9   1430.8  reads/op 0.693 (2838 B)  writes/op 0.113 (467 B)  dram 2.7/2.7 MB  a=0.50 p=0.10
+szz      ycsb-e     2.0%      2528 ops/s  mean   395.0 us  p50   357.8  p99   1632.1  p99.9   2122.7  reads/op 1.496 (48932 B)  writes/op 0.010 (230 B)  dram 2.7/2.7 MB  a=0.90 hot=0
+btree    ycsb-e     2.0%      1910 ops/s  mean   522.6 us  p50   492.5  p99   1886.3  p99.9   4661.7  reads/op 3.145 (12880 B)  writes/op 0.005 (23 B)  dram 2.7/2.7 MB  -
+twotree  ycsb-e     2.0%      1574 ops/s  mean   634.4 us  p50   514.5  p99   3424.4  p99.9  10349.5  reads/op 3.467 (14202 B)  writes/op 0.015 (62 B)  dram 2.7/2.7 MB  a=0.50 p=0.10
+szz      ycsb-f     2.0%      2834 ops/s  mean   352.1 us  p50     2.1  p99   3607.5  p99.9   8930.0  reads/op 0.698 (9462 B)  writes/op 0.235 (4430 B)  dram 2.7/2.7 MB  a=0.90 hot=7835
+btree    ycsb-f     2.0%        63 ops/s  mean 15756.6 us  p50   178.6  p99   1818.9  p99.9   8080.5  reads/op 1.111 (4552 B)  writes/op 0.391 (1603 B)  dram 2.7/2.7 MB  -
+twotree  ycsb-f     2.0%      4918 ops/s  mean   202.7 us  p50     1.6  p99   1159.1  p99.9   3387.9  reads/op 0.904 (3702 B)  writes/op 0.311 (1277 B)  dram 2.7/2.7 MB  a=0.50 p=0.10
+szz      hotspot    2.0%      2697 ops/s  mean   370.4 us  p50   233.9  p99   2114.5  p99.9   5714.3  reads/op 1.390 (17560 B)  writes/op 0.142 (1217 B)  dram 2.7/2.7 MB  a=0.90 hot=9184
+btree    hotspot    2.0%      3260 ops/s  mean   306.4 us  p50   152.3  p99   2308.8  p99.9  22714.2  reads/op 0.720 (2949 B)  writes/op 0.048 (198 B)  dram 2.7/2.7 MB  -
+twotree  hotspot    2.0%      5624 ops/s  mean   177.6 us  p50   135.1  p99    998.1  p99.9   2722.7  reads/op 0.857 (3512 B)  writes/op 0.188 (772 B)  dram 2.7/2.7 MB  a=0.50 p=0.10
+szz      uniform    2.0%      1530 ops/s  mean   653.1 us  p50   470.2  p99   3039.0  p99.9   7353.5  reads/op 1.934 (27551 B)  writes/op 0.256 (3517 B)  dram 2.7/2.7 MB  a=0.90 hot=6515
+btree    uniform    2.0%      2910 ops/s  mean   343.4 us  p50   239.2  p99   1835.1  p99.9   7885.3  reads/op 1.461 (5983 B)  writes/op 0.050 (207 B)  dram 2.7/2.7 MB  -
+twotree  uniform    2.0%      2084 ops/s  mean   479.7 us  p50   363.6  p99   2420.7  p99.9   5448.4  reads/op 1.866 (7645 B)  writes/op 0.240 (987 B)  dram 2.7/2.7 MB  a=0.50 p=0.10
+szz      ycsb-a     5.0%      6728 ops/s  mean   148.2 us  p50     1.6  p99   1393.9  p99.9   3830.9  reads/op 0.516 (4562 B)  writes/op 0.258 (2518 B)  dram 6.7/6.7 MB  a=0.90 hot=26421
+btree    ycsb-a     5.0%      6490 ops/s  mean   153.3 us  p50   142.5  p99    867.7  p99.9   2336.9  reads/op 0.590 (2415 B)  writes/op 0.309 (1266 B)  dram 6.7/6.7 MB  -
+twotree  ycsb-a     5.0%     12112 ops/s  mean    82.2 us  p50     0.9  p99    610.6  p99.9   1637.5  reads/op 0.459 (1880 B)  writes/op 0.230 (947 B)  dram 6.7/6.7 MB  a=0.50 p=0.10
+szz      ycsb-b     5.0%      8299 ops/s  mean   120.1 us  p50     1.2  p99   1205.6  p99.9   2731.3  reads/op 0.516 (4562 B)  writes/op 0.137 (1105 B)  dram 6.7/6.7 MB  a=0.90 hot=26421
+btree    ycsb-b     5.0%      9105 ops/s  mean   109.3 us  p50   123.7  p99    480.0  p99.9   1554.4  reads/op 0.590 (2415 B)  writes/op 0.035 (145 B)  dram 6.7/6.7 MB  -
+twotree  ycsb-b     5.0%     10558 ops/s  mean    94.2 us  p50     0.8  p99    621.3  p99.9   1698.4  reads/op 0.456 (1868 B)  writes/op 0.083 (342 B)  dram 6.7/6.7 MB  a=0.50 p=0.10
+szz      ycsb-c     5.0%      8621 ops/s  mean   115.6 us  p50     1.2  p99   1135.0  p99.9   3201.7  reads/op 0.516 (4562 B)  writes/op 0.123 (945 B)  dram 6.7/6.7 MB  a=0.90 hot=26421
+btree    ycsb-c     5.0%     13492 ops/s  mean    73.8 us  p50    81.7  p99    267.0  p99.9   1365.0  reads/op 0.590 (2415 B)  writes/op 0.000 (3 B)  dram 6.7/6.7 MB  -
+twotree  ycsb-c     5.0%     14675 ops/s  mean    67.8 us  p50     0.5  p99    435.6  p99.9   1097.3  reads/op 0.460 (1883 B)  writes/op 0.069 (284 B)  dram 6.7/6.7 MB  a=0.50 p=0.10
+szz      ycsb-d     5.0%      9741 ops/s  mean   102.4 us  p50     0.9  p99    804.6  p99.9   2276.2  reads/op 0.633 (7815 B)  writes/op 0.123 (1088 B)  dram 6.7/6.7 MB  a=0.90 hot=28606
+btree    ycsb-d     5.0%     24212 ops/s  mean    41.1 us  p50     0.7  p99    222.4  p99.9    420.4  reads/op 0.375 (1534 B)  writes/op 0.003 (16 B)  dram 6.8/6.7 MB  -
+twotree  ycsb-d     5.0%     18527 ops/s  mean    53.8 us  p50     0.8  p99    378.7  p99.9   1200.2  reads/op 0.417 (1709 B)  writes/op 0.084 (348 B)  dram 6.7/6.7 MB  a=0.50 p=0.10
+szz      ycsb-e     5.0%      4114 ops/s  mean   242.6 us  p50   233.9  p99    884.5  p99.9   1733.1  reads/op 1.105 (34767 B)  writes/op 0.001 (12 B)  dram 6.7/6.7 MB  a=0.90 hot=0
+btree    ycsb-e     5.0%      3981 ops/s  mean   250.8 us  p50   212.2  p99    969.0  p99.9   1754.2  reads/op 2.290 (9379 B)  writes/op 0.003 (16 B)  dram 6.8/6.7 MB  -
+twotree  ycsb-e     5.0%      3380 ops/s  mean   295.4 us  p50   280.3  p99   1073.1  p99.9   1865.1  reads/op 2.667 (10925 B)  writes/op 0.003 (16 B)  dram 6.8/6.7 MB  a=0.50 p=0.10
+szz      ycsb-f     5.0%      8939 ops/s  mean   111.6 us  p50     1.2  p99   1244.7  p99.9   3122.2  reads/op 0.550 (4893 B)  writes/op 0.284 (2722 B)  dram 6.7/6.7 MB  a=0.90 hot=25592
+btree    ycsb-f     5.0%     11123 ops/s  mean    89.6 us  p50    81.2  p99    415.0  p99.9   1420.3  reads/op 0.590 (2415 B)  writes/op 0.309 (1266 B)  dram 6.7/6.7 MB  -
+twotree  ycsb-f     5.0%     11808 ops/s  mean    84.3 us  p50     1.0  p99    551.9  p99.9   1294.1  reads/op 0.460 (1884 B)  writes/op 0.242 (994 B)  dram 6.7/6.7 MB  a=0.50 p=0.10
+szz      hotspot    5.0%      5018 ops/s  mean   199.1 us  p50   135.1  p99   1139.5  p99.9   2175.7  reads/op 1.174 (14202 B)  writes/op 0.185 (1333 B)  dram 6.7/6.7 MB  a=0.90 hot=27076
+btree    hotspot    5.0%     56581 ops/s  mean    17.6 us  p50     0.7  p99    239.5  p99.9    484.8  reads/op 0.110 (452 B)  writes/op 0.013 (54 B)  dram 6.7/6.7 MB  -
+twotree  hotspot    5.0%     17082 ops/s  mean    58.5 us  p50     1.1  p99    457.0  p99.9   1184.6  reads/op 0.374 (1533 B)  writes/op 0.142 (585 B)  dram 6.7/6.7 MB  a=0.50 p=0.10
+szz      uniform    5.0%      3826 ops/s  mean   261.2 us  p50   200.3  p99   1323.1  p99.9   2848.7  reads/op 1.643 (14865 B)  writes/op 0.398 (3272 B)  dram 6.7/6.7 MB  a=0.90 hot=23176
+btree    uniform    5.0%      8697 ops/s  mean   114.9 us  p50   104.2  p99    340.3  p99.9   1203.4  reads/op 0.984 (4030 B)  writes/op 0.050 (207 B)  dram 6.7/6.7 MB  -
+twotree  uniform    5.0%      6305 ops/s  mean   158.5 us  p50   116.1  p99    729.5  p99.9   1748.3  reads/op 1.196 (4899 B)  writes/op 0.237 (972 B)  dram 6.7/6.7 MB  a=0.50 p=0.10
+szz      ycsb-a    20.0%     12107 ops/s  mean    82.3 us  p50     1.1  p99    912.9  p99.9   2371.0  reads/op 0.346 (2970 B)  writes/op 0.261 (2046 B)  dram 26.8/26.8 MB  a=0.90 hot=41672
+btree    ycsb-a    20.0%     18313 ops/s  mean    54.4 us  p50     1.5  p99    329.2  p99.9   1167.2  reads/op 0.393 (1608 B)  writes/op 0.222 (911 B)  dram 26.8/26.8 MB  -
+twotree  ycsb-a    20.0%     17234 ops/s  mean    57.8 us  p50     0.9  p99    372.3  p99.9   1182.1  reads/op 0.377 (1546 B)  writes/op 0.217 (893 B)  dram 26.8/26.8 MB  a=0.50 p=0.10
+szz      ycsb-b    20.0%     13275 ops/s  mean    75.0 us  p50     1.1  p99    720.2  p99.9   1609.5  reads/op 0.346 (2970 B)  writes/op 0.178 (1171 B)  dram 26.8/26.8 MB  a=0.90 hot=41672
+btree    ycsb-b    20.0%     19296 ops/s  mean    51.5 us  p50     1.7  p99    269.7  p99.9    660.7  reads/op 0.393 (1608 B)  writes/op 0.028 (118 B)  dram 26.8/26.8 MB  -
+twotree  ycsb-b    20.0%     19563 ops/s  mean    50.8 us  p50     0.6  p99    305.7  p99.9   1117.0  reads/op 0.343 (1403 B)  writes/op 0.054 (225 B)  dram 26.8/26.8 MB  a=0.50 p=0.10
+szz      ycsb-c    20.0%     11378 ops/s  mean    87.5 us  p50     1.3  p99    771.8  p99.9   1725.4  reads/op 0.346 (2970 B)  writes/op 0.168 (1061 B)  dram 26.8/26.8 MB  a=0.90 hot=41672
+btree    ycsb-c    20.0%     16981 ops/s  mean    58.5 us  p50     1.9  p99    243.6  p99.9   1167.9  reads/op 0.393 (1608 B)  writes/op 0.000 (3 B)  dram 26.8/26.8 MB  -
+twotree  ycsb-c    20.0%     16136 ops/s  mean    61.6 us  p50     0.8  p99    321.6  p99.9   1259.5  reads/op 0.341 (1395 B)  writes/op 0.037 (154 B)  dram 26.8/26.8 MB  a=0.50 p=0.10
+szz      ycsb-d    20.0%     12990 ops/s  mean    76.6 us  p50     1.3  p99    881.7  p99.9   1744.6  reads/op 0.292 (3926 B)  writes/op 0.095 (666 B)  dram 26.8/26.8 MB  a=0.90 hot=56176
+btree    ycsb-d    20.0%     36916 ops/s  mean    26.9 us  p50     0.7  p99    209.4  p99.9    286.7  reads/op 0.200 (818 B)  writes/op 0.003 (13 B)  dram 26.9/26.8 MB  -
+twotree  ycsb-d    20.0%     27296 ops/s  mean    36.4 us  p50     0.9  p99    262.3  p99.9    478.0  reads/op 0.232 (949 B)  writes/op 0.029 (123 B)  dram 26.9/26.8 MB  a=0.50 p=0.10
+szz      ycsb-e    20.0%      4919 ops/s  mean   202.8 us  p50   189.0  p99    827.9  p99.9   1591.0  reads/op 0.784 (23559 B)  writes/op 0.000 (9 B)  dram 26.8/26.8 MB  a=0.90 hot=0
+btree    ycsb-e    20.0%      4278 ops/s  mean   233.2 us  p50   130.8  p99   1032.1  p99.9   2117.6  reads/op 1.601 (6558 B)  writes/op 0.003 (16 B)  dram 26.9/26.8 MB  -
+twotree  ycsb-e    20.0%      3400 ops/s  mean   293.5 us  p50   186.5  p99   1627.7  p99.9   5051.8  reads/op 1.885 (7719 B)  writes/op 0.003 (16 B)  dram 26.9/26.8 MB  a=0.50 p=0.10
+szz      ycsb-f    20.0%     14319 ops/s  mean    69.6 us  p50     1.6  p99    685.5  p99.9   1447.0  reads/op 0.275 (1582 B)  writes/op 0.280 (1372 B)  dram 26.8/26.8 MB  a=0.90 hot=89321
+btree    ycsb-f    20.0%     13780 ops/s  mean    72.3 us  p50     2.3  p99    398.0  p99.9   1325.1  reads/op 0.393 (1608 B)  writes/op 0.222 (911 B)  dram 26.8/26.8 MB  -
+twotree  ycsb-f    20.0%     16377 ops/s  mean    60.8 us  p50     0.9  p99    359.9  p99.9   1303.4  reads/op 0.341 (1395 B)  writes/op 0.196 (805 B)  dram 26.9/26.8 MB  a=0.50 p=0.10
+szz      hotspot   20.0%     22594 ops/s  mean    44.2 us  p50     0.8  p99    603.9  p99.9   1391.6  reads/op 0.227 (3445 B)  writes/op 0.097 (680 B)  dram 26.8/26.8 MB  a=0.90 hot=83918
+btree    hotspot   20.0%     85313 ops/s  mean    11.7 us  p50     0.5  p99    167.8  p99.9    317.2  reads/op 0.093 (379 B)  writes/op 0.011 (48 B)  dram 26.8/26.8 MB  -
+twotree  hotspot   20.0%     77889 ops/s  mean    12.8 us  p50     0.7  p99    178.9  p99.9    329.5  reads/op 0.097 (399 B)  writes/op 0.022 (91 B)  dram 26.8/26.8 MB  a=0.50 p=0.10
+szz      uniform   20.0%      5333 ops/s  mean   187.4 us  p50   138.6  p99   1228.5  p99.9   2665.4  reads/op 1.059 (5648 B)  writes/op 0.640 (3034 B)  dram 26.8/26.8 MB  a=0.90 hot=118124
+btree    uniform   20.0%      8535 ops/s  mean   117.0 us  p50   118.8  p99    267.7  p99.9   1179.5  reads/op 0.873 (3574 B)  writes/op 0.049 (205 B)  dram 26.8/26.8 MB  -
+twotree  uniform   20.0%      7925 ops/s  mean   126.1 us  p50   113.3  p99    369.0  p99.9   1397.5  reads/op 0.901 (3692 B)  writes/op 0.138 (569 B)  dram 26.8/26.8 MB  a=0.50 p=0.10

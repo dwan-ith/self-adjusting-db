@@ -1,0 +1,41 @@
+workload,budget_pct,scheme,read_io_per_lookup,write_io_per_lookup,dram_mb_used,config
+uniform,1,btree_lru,0.99414,0.00000,1.34,pages=193
+uniform,2,btree_lru,0.98421,0.00000,2.68,pages=520
+uniform,5,btree_lru,0.95408,0.00000,6.71,pages=1504
+uniform,10,btree_lru,0.90401,0.00000,13.42,pages=3142
+uniform,20,btree_lru,0.80431,0.00000,26.84,pages=6419
+uniform,1,twotree_best,0.99267,0.19830,1.34,alpha=0.90 p=0.10
+uniform,2,twotree_best,0.98515,0.01967,2.68,alpha=0.25 p=0.01
+uniform,5,twotree_best,0.95686,0.01983,6.71,alpha=0.25 p=0.01
+uniform,10,twotree_best,0.91044,0.01954,13.42,alpha=0.25 p=0.01
+uniform,20,twotree_best,0.82001,0.19108,26.84,alpha=0.25 p=0.10
+uniform,1,rt_learned,0.99004,0.91375,1.34,T=3 top=0.0MB end=0.0MB
+uniform,2,rt_learned,0.98022,0.90542,2.68,T=3 top=0.0MB end=0.0MB
+uniform,5,rt_learned,0.95006,0.87982,6.71,T=3 top=0.0MB end=0.0MB
+uniform,10,rt_learned,0.90024,0.83701,13.42,T=3 top=0.0MB end=0.0MB
+uniform,20,rt_learned,0.80038,0.75034,26.84,T=3 top=0.0MB end=0.0MB
+uniform,1,rt_oracle,0.99004,0.00000,1.34,T=3 top=0.0MB end=0.0MB
+uniform,2,rt_oracle,0.98021,0.00000,2.68,T=3 top=0.0MB end=0.0MB
+uniform,5,rt_oracle,0.95007,0.00000,6.71,T=3 top=0.0MB end=0.0MB
+uniform,10,rt_oracle,0.90028,0.00000,13.42,T=3 top=0.0MB end=0.0MB
+uniform,20,rt_oracle,0.80042,0.00000,26.84,T=3 top=0.0MB end=0.0MB
+uniform,1,rt_plain,0.99004,0.00000,1.34,T=3 top=0.0MB end=0.0MB
+uniform,2,rt_plain,0.98022,0.00000,2.68,T=3 top=0.0MB end=0.0MB
+uniform,5,rt_plain,0.95006,0.00000,6.71,T=3 top=0.0MB end=0.0MB
+uniform,10,rt_plain,0.90024,0.00000,13.42,T=3 top=0.0MB end=0.0MB
+uniform,20,rt_plain,0.80038,0.00000,26.84,T=3 top=0.0MB end=0.0MB
+uniform,1,rt_hot_learned,0.99511,0.00522,1.34,a=0.50 beta=18 hl=1.00n sw=0 end=1.0MB
+uniform,2,rt_hot_learned,0.98639,0.02285,2.68,a=0.50 beta=3 hl=0.06n sw=1 end=1.7MB
+uniform,5,rt_hot_learned,0.96094,0.02927,6.71,a=0.50 beta=6 hl=1.00n sw=0 end=3.8MB
+uniform,10,rt_hot_learned,0.92392,0.12381,13.42,a=0.50 beta=1 hl=0.06n sw=1 end=7.3MB
+uniform,20,rt_hot_learned,0.86227,0.23017,26.84,a=0.90 beta=2 hl=1.00n sw=3 end=24.5MB
+uniform,1,rt_hot_oracle,0.99282,0.00000,1.34,a=0.50 beta=14 hl=1.00n sw=0 end=0.6MB
+uniform,2,rt_hot_oracle,0.97500,0.00000,2.68,a=0.50 beta=13 hl=1.00n sw=0 end=1.5MB
+uniform,5,rt_hot_oracle,0.94629,0.00000,6.71,a=0.50 beta=13 hl=1.00n sw=0 end=1.5MB
+uniform,10,rt_hot_oracle,0.87152,0.00000,13.42,a=0.50 beta=12 hl=1.00n sw=0 end=6.9MB
+uniform,20,rt_hot_oracle,0.76977,0.00000,26.84,a=0.75 beta=11 hl=1.00n sw=0 end=14.7MB
+uniform,1,ideal_static,0.95952,0.00000,1.34,top-M/R by true count
+uniform,2,ideal_static,0.90768,0.00000,2.68,top-M/R by true count
+uniform,5,ideal_static,0.81407,0.00000,6.71,top-M/R by true count
+uniform,10,ideal_static,0.66581,0.00000,13.42,top-M/R by true count
+uniform,20,ideal_static,0.47170,0.00000,26.84,top-M/R by true count

@@ -56,6 +56,17 @@ data/traces/nosql/_index.json
 !data/traces/*.lis
 !data/traces/*.csv
 
+# ── C Engine build artifacts, databases & large binary traces ─
+engine/build/
+engine/data/
+*.exe
+*.o
+*.obj
+*.db
+*.wal
+*.ttwal
+*.ack
+
 # ── macOS junk ───────────────────────────────────────────────
 .DS_Store
 Thumbs.db

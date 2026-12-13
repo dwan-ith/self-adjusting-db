@@ -1,0 +1,7 @@
+-- rank_tier mode (pinned inner levels, threshold admission) --
+szx (kappa 2): differential under 48 KB budget with tier migration
+  hot 0/150, promotions 1193, demotions 70, page reads 679440, writes 101243
+  hot hits 9623, write-backs 35, density rejects 24682
+szx (kappa 2): crash recovery
+ALL TESTS PASSED
+exit 0

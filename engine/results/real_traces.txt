@@ -1,0 +1,23 @@
+trace data/traces/twitter_017.bin: 1000000 requests, 102534 distinct keys
+szz      twitter_017.bin   2.0%     12433 ops/s  mean    80.3 us  p50     0.8  p99    687.4  p99.9   2150.3  reads/op 0.421 (5516 B)  writes/op 0.025 (301 B)  dram 2.7/2.7 MB  a=0.90 hot=9105
+trace data/traces/twitter_017.bin: 1000000 requests, 102534 distinct keys
+btree    twitter_017.bin   2.0%      7263 ops/s  mean   137.6 us  p50   104.1  p99    611.2  p99.9   1938.5  reads/op 1.162 (4760 B)  writes/op 0.003 (17 B)  dram 2.7/2.7 MB  -
+trace data/traces/twitter_017.bin: 1000000 requests, 102534 distinct keys
+twotree  twitter_017.bin   2.0%      8909 ops/s  mean   112.1 us  p50     0.5  p99    747.8  p99.9   1801.3  reads/op 0.702 (2874 B)  writes/op 0.082 (338 B)  dram 2.7/2.7 MB  a=0.50 p=0.10
+trace data/traces/twitter_024.bin: 1000000 requests, 109235 distinct keys
+szz      twitter_024.bin   2.0%      9203 ops/s  mean   108.6 us  p50     0.8  p99    909.7  p99.9   2558.4  reads/op 0.451 (6023 B)  writes/op 0.043 (523 B)  dram 2.7/2.7 MB  a=0.90 hot=8848
+trace data/traces/twitter_024.bin: 1000000 requests, 109235 distinct keys
+btree    twitter_024.bin   2.0%      6700 ops/s  mean   149.1 us  p50   125.8  p99    675.0  p99.9   2009.6  reads/op 0.964 (3949 B)  writes/op 0.006 (28 B)  dram 2.7/2.7 MB  -
+trace data/traces/twitter_024.bin: 1000000 requests, 109235 distinct keys
+twotree  twitter_024.bin   2.0%      8923 ops/s  mean   111.9 us  p50     0.6  p99    748.9  p99.9   1928.7  reads/op 0.650 (2662 B)  writes/op 0.085 (352 B)  dram 2.7/2.7 MB  a=0.50 p=0.10
+trace data/traces/twitter_052.bin: 1000000 requests, 255333 distinct keys
+szz      twitter_052.bin   2.0%      4786 ops/s  mean   208.8 us  p50   164.2  p99   1174.6  p99.9   2660.0  reads/op 1.004 (13826 B)  writes/op 0.173 (2397 B)  dram 2.7/2.7 MB  a=0.90 hot=7720
+trace data/traces/twitter_052.bin: 1000000 requests, 255333 distinct keys
+btree    twitter_052.bin   2.0%      8205 ops/s  mean   121.8 us  p50   107.2  p99    367.5  p99.9   1202.1  reads/op 1.058 (4334 B)  writes/op 0.052 (217 B)  dram 2.7/2.7 MB  -
+trace data/traces/twitter_052.bin: 1000000 requests, 255333 distinct keys
+twotree  twitter_052.bin   2.0%      6208 ops/s  mean   161.0 us  p50   108.1  p99   1383.3  p99.9   3665.2  reads/op 1.037 (4249 B)  writes/op 0.163 (673 B)  dram 2.7/2.7 MB  a=0.50 p=0.10
+trace data/traces/meta_kv1.bin: 9000000 requests, 1069691 distinct keys (folded onto the loaded keys)
+szz      meta_kv1.bin   2.0%      5654 ops/s  mean   176.7 us  p50     0.8  p99   1940.0  p99.9   6916.5  reads/op 0.657 (8946 B)  writes/op 0.179 (2892 B)  dram 2.7/2.7 MB  a=0.90 hot=8133
+trace data/traces/meta_kv1.bin: 9000000 requests, 1069691 distinct keys (folded onto the loaded keys)
+btree    meta_kv1.bin   2.0%     14210 ops/s  mean    70.3 us  p50     0.6  p99    400.6  p99.9   1343.5  reads/op 0.559 (2288 B)  writes/op 0.099 (407 B)  dram 2.7/2.7 MB  -
+trace data/traces/meta_kv1.bin: 9000000 requests, 1069691 distinct keys (folded onto the loaded keys)

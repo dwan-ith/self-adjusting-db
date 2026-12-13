@@ -1,0 +1,57 @@
+﻿n = 2^20 = 1048576 keys, 2000000 lookups/run, 3 seeds
+
+[uniform] steady-state means over 3 seeds
+  structure       ns/lookup    visited visit(all)    restruct%    writes%
+  zip                2157.8      27.52      27.52        0.00%      0.00%
+  zipzip             2077.3      25.19      25.19        0.00%      0.00%
+  biased_oracle      2157.2      25.12      25.12        0.00%      0.00%
+  learned            2783.8      25.23      25.72        2.02%    100.00%
+  learned_log        2453.2      25.19      25.19        2.07%     75.06%
+  splay              2656.6      27.07      27.14      100.00%    100.00%
+  sorted_array        607.5      19.00      19.00        0.00%      0.00%
+  btree               595.2       5.00       5.00        0.00%      0.00%
+  bzz                 688.6       4.27       4.27        0.00%      0.00%
+  bzz_oracle          741.4       4.26       4.26        0.00%      0.00%
+  bzz_learned         950.0       4.52       4.40        1.20%     12.12%
+
+[zipf0.99] steady-state means over 3 seeds
+  structure       ns/lookup    visited visit(all)    restruct%    writes%
+  zip                1812.1      27.79      27.79        0.00%      0.00%
+  zipzip             2046.4      25.92      25.92        0.00%      0.00%
+  biased_oracle      1313.2      18.07      18.08        0.00%      0.00%
+  learned            1796.6      18.47      18.65        1.43%    100.00%
+  learned_log        1630.3      19.42      19.92        2.75%     25.82%
+  splay              1347.6      17.39      17.55       99.30%     99.30%
+  sorted_array        475.8      18.92      18.92        0.00%      0.00%
+  btree               406.3       5.00       5.00        0.00%      0.00%
+  bzz                 518.8       4.30       4.30        0.00%      0.00%
+  bzz_oracle          420.7       3.56       3.56        0.00%      0.00%
+  bzz_learned         655.1       3.82       3.88        0.57%      5.08%
+
+[zipf1.2] steady-state means over 3 seeds
+  structure       ns/lookup    visited visit(all)    restruct%    writes%
+  zip                 780.1      29.49      29.49        0.00%      0.00%
+  zipzip              730.7      26.88      26.88        0.00%      0.00%
+  biased_oracle       359.7      11.29      11.29        0.00%      0.00%
+  learned             662.0      12.41      12.59        0.52%    100.00%
+  learned_log         708.7      13.10      13.92        1.16%      8.97%
+  splay               372.2      10.25      10.35       95.02%     95.02%
+  sorted_array        242.5      18.80      18.80        0.00%      0.00%
+  btree               198.5       5.00       5.00        0.00%      0.00%
+  bzz                 253.7       4.32       4.32        0.00%      0.00%
+  bzz_oracle          128.3       2.34       2.34        0.00%      0.00%
+  bzz_learned         175.7       2.79       2.81        0.23%      1.89%
+
+[hotspot] steady-state means over 3 seeds
+  structure       ns/lookup    visited visit(all)    restruct%    writes%
+  zip                1255.5      27.73      27.72        0.00%      0.00%
+  zipzip             1066.1      25.48      25.47        0.00%      0.00%
+  biased_oracle       678.7      22.87      22.86        0.00%      0.00%
+  learned            1374.6      24.22      23.15       11.73%    100.00%
+  learned_log        1166.8      24.63      24.48        9.37%     27.07%
+  splay               470.8      19.10      19.14       99.99%     99.99%
+  sorted_array        325.9      18.99      19.00        0.00%      0.00%
+  btree               295.1       5.00       5.00        0.00%      0.00%
+  bzz                 384.5       4.30       4.30        0.00%      0.00%
+  bzz_oracle          343.2       4.41       4.41        0.00%      0.00%
+  bzz_learned         470.3       4.22       4.36        0.97%      8.18%

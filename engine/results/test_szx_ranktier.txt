@@ -1,0 +1,15 @@
+szx (kappa 0): differential under 48 KB budget with tier migration
+  hot 150/150, promotions 11560, demotions 465, page reads 1798546, writes 97540
+  hot hits 94466, write-backs 84, density rejects 0
+szx (kappa 0): crash recovery
+szx (kappa 2): differential under 48 KB budget with tier migration
+  hot 150/150, promotions 10401, demotions 269, page reads 1922535, writes 99891
+  hot hits 85340, write-backs 56, density rejects 24044
+szx (kappa 2): crash recovery
+-- rank_tier mode (pinned inner levels, threshold admission) --
+szx (kappa 2): differential under 48 KB budget with tier migration
+  hot 150/150, promotions 10398, demotions 269, page reads 667676, writes 85553
+  hot hits 85138, write-backs 50, density rejects 23803
+szx (kappa 2): crash recovery
+ALL TESTS PASSED
+exit 0
