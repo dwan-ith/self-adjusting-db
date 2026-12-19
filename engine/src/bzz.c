@@ -8,9 +8,9 @@
 /* ---------------- node memory layout ---------------- */
 
 #define KEYS(x)  ((uint64_t *)((bz_node *)(x) + 1))
-#define VALS(x)  (KEYS(x) + (x)->cap)
-#define CHILD(x) ((bz_node **)(VALS(x) + (x)->cap))
-#define META(x)  ((bz_meta *)(CHILD(x) + (x)->cap + 1))
+#define CHILD(x) ((bz_node **)(KEYS(x) + (x)->cap))
+#define VALS(x)  ((uint64_t *)(CHILD(x) + (x)->cap + 1))
+#define META(x)  ((bz_meta *)(VALS(x) + (x)->cap))
 
 static size_t node_bytes(uint16_t cap) {
     return sizeof(bz_node) + (size_t)cap * (2 * sizeof(uint64_t) + sizeof(bz_node *) + sizeof(bz_meta))
@@ -595,31 +595,35 @@ bool bz_find(bz_tree *t, uint64_t key, uint64_t *out) {
         goto tick;
     }
     if (t->mode == BZ_LEARNED_LOG) {
-        bz_meta *m = &META(x)[i];
-        uint8_t c = lc_eff(t, m);
         uint64_t r = splitmix64(&t->rng);
-        /* sampled Morris increment: the only write a lookup can make */
-        if (c < 255 && r < t->incr_thr[c]) {
-            c++;
-            m->lc = c;
-            m->ep = t->epoch;
-            t->st.counter_writes++;
-            uint8_t nb = log_bias(t, c);
-            uint8_t nh = (uint8_t)(m->hot || (t->hot_bias && c >= t->hot_bias &&
-                         (!t->hot_capacity || t->hot_count < t->hot_capacity)));
-            if (nb > m->bias || nh != m->hot) {
-                uint8_t old_level = level_of(t, m);
-                uint8_t new_level = level_for(t, m->geo, nb, nh);
-                if (new_level == old_level) {
-                    hist_move(t, m->bias, nb);        /* same block: no restructure */
-                    t->hot_count += (size_t)nh - (size_t)m->hot;
-                    m->bias = nb;
-                    m->hot = nh;
-                    t->st.bias_only_updates++;
-                } else {
-                    rerank(t, key, nb, nh);
-                    t->st.restructures++;
-                    t->st.level_changes_up++;
+        /* Pre-sampling gate: incr_thr[c] <= incr_thr[0] for all c >= 0, so
+         * checking r < incr_thr[0] first avoids loading cold META(x)[i]. */
+        if (r < t->incr_thr[0]) {
+            bz_meta *m = &META(x)[i];
+            uint8_t c = lc_eff(t, m);
+            /* sampled Morris increment: the only write a lookup can make */
+            if (c < 255 && r < t->incr_thr[c]) {
+                c++;
+                m->lc = c;
+                m->ep = t->epoch;
+                t->st.counter_writes++;
+                uint8_t nb = log_bias(t, c);
+                uint8_t nh = (uint8_t)(m->hot || (t->hot_bias && c >= t->hot_bias &&
+                             (!t->hot_capacity || t->hot_count < t->hot_capacity)));
+                if (nb > m->bias || nh != m->hot) {
+                    uint8_t old_level = level_of(t, m);
+                    uint8_t new_level = level_for(t, m->geo, nb, nh);
+                    if (new_level == old_level) {
+                        hist_move(t, m->bias, nb);        /* same block: no restructure */
+                        t->hot_count += (size_t)nh - (size_t)m->hot;
+                        m->bias = nb;
+                        m->hot = nh;
+                        t->st.bias_only_updates++;
+                    } else {
+                        rerank(t, key, nb, nh);
+                        t->st.restructures++;
+                        t->st.level_changes_up++;
+                    }
                 }
             }
         }
