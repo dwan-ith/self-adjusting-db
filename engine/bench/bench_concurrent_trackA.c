@@ -1,3 +1,4 @@
+#define _POSIX_C_SOURCE 200809L
 /*
  * bench_concurrent_trackA.c — Track A Experiment 3 (Gate A3: Fair Multi-Core Concurrency)
  *
@@ -151,7 +152,7 @@ static bool obt_insert_bulk(obt_tree *t, uint64_t key, uint64_t val) {
     return true;
 }
 
-static inline uint64_t obt_read_lock_or_restart(const obt_node *n, bool *restart) {
+static uint64_t obt_read_lock_or_restart(const obt_node *n, bool *restart) {
     uint64_t v = atomic_load_explicit(&n->ver, memory_order_acquire);
     if (v & 1ull) { *restart = true; return 0; }
     return v;
@@ -163,7 +164,9 @@ static inline void obt_lock_node(obt_node *n) {
         if (!(v & 1ull) && atomic_compare_exchange_weak_explicit(
                 &n->ver, &v, v + 1ull, memory_order_acquire, memory_order_relaxed))
             return;
+#if defined(__x86_64__) || defined(_M_X64)
         __asm__ volatile("pause" ::: "memory");
+#endif
     }
 }
 
@@ -180,7 +183,8 @@ static bool obt_find_olc(const obt_tree *t, uint64_t key, uint64_t *out) {
         while (!x->leaf) {
             int i = obt_ub(x->keys, x->n, key);
             obt_node *next = x->u.ch[i];
-            if (atomic_load_explicit(&x->ver, memory_order_acquire) != v) {
+            atomic_thread_fence(memory_order_acquire);
+            if (atomic_load_explicit(&x->ver, memory_order_relaxed) != v) {
                 restart = true; break;
             }
             uint64_t nv = obt_read_lock_or_restart(next, &restart);
@@ -191,8 +195,9 @@ static bool obt_find_olc(const obt_tree *t, uint64_t key, uint64_t *out) {
         if (restart) continue;
         int i = obt_lb(x->keys, x->n, key);
         bool found = (i < x->n && x->keys[i] == key);
-        uint64_t val = found ? x->u.vals[i] : 0;
-        if (atomic_load_explicit(&x->ver, memory_order_acquire) != v) continue;
+        uint64_t val = found ? __atomic_load_n(&x->u.vals[i], __ATOMIC_RELAXED) : 0;
+        atomic_thread_fence(memory_order_acquire);
+        if (atomic_load_explicit(&x->ver, memory_order_relaxed) != v) continue;
         if (out) *out = val;
         return found;
     }
@@ -207,7 +212,8 @@ static bool obt_update_olc(obt_tree *t, uint64_t key, uint64_t new_val) {
         while (!x->leaf) {
             int i = obt_ub(x->keys, x->n, key);
             obt_node *next = x->u.ch[i];
-            if (atomic_load_explicit(&x->ver, memory_order_acquire) != v) {
+            atomic_thread_fence(memory_order_acquire);
+            if (atomic_load_explicit(&x->ver, memory_order_relaxed) != v) {
                 restart = true; break;
             }
             uint64_t nv = obt_read_lock_or_restart(next, &restart);
@@ -219,7 +225,7 @@ static bool obt_update_olc(obt_tree *t, uint64_t key, uint64_t new_val) {
         obt_lock_node(x);
         int i = obt_lb(x->keys, x->n, key);
         bool found = (i < x->n && x->keys[i] == key);
-        if (found) x->u.vals[i] = new_val;
+        if (found) __atomic_store_n(&x->u.vals[i], new_val, __ATOMIC_RELAXED);
         obt_unlock_node(x);
         return found;
     }
@@ -233,55 +239,110 @@ static void obt_free_rec(obt_node *x) {
 
 /* =========================================================================
  * Optimistic Seqlock Learned 2-Rank Zip-Zip Tree
- * - Lock-free reads (check seq before/after; zero shared writes on fast path)
- * - Lock-free atomic in-place updates (aligned 64-bit store to val)
- * - Rare sampled re-ranks (1/64 lookups) acquire writer mutex & bump seqlock
+ *
+ * Fixes vs. earlier version:
+ *  1. C11 memory model: all concurrent accesses to root/left/right/val use
+ *     __atomic_* relaxed ops paired with Boehm-2012 seqlock fences:
+ *       writer: fetch_add(seq, 1, acq_rel) + fence(release) ...
+ *               fence(release) + store(seq, s+2, release)
+ *       reader: s1 = load(seq, acquire) ... reads ...
+ *               fence(acquire); s2 = load(seq, relaxed); retry if s1 != s2
+ *     In-place value writes execute ONLY after a validated lookup (and node
+ *     keys/slots are immutable in the arena because no deletes occur).
+ *  2. No double sampling & exact decay clock: thread-local geometric skip
+ *     Geom(1/64) triggers zzf_observe_sampled() directly with sample_shift=6
+ *     and passes each thread's local elapsed op count so the decay clock
+ *     advances at the true global operation rate.
  * ========================================================================= */
+#define CONC_SAMPLE_SHIFT 6u   /* p = 1/64 */
+
 typedef struct {
     zzf_tree         tree;
     _Atomic uint64_t seq;
     pthread_mutex_t  wlock;
 } zzf_olc;
 
+static void zzf_seq_begin(void *ctx) {
+    zzf_olc *z = (zzf_olc *)ctx;
+    uint64_t s = atomic_load_explicit(&z->seq, memory_order_relaxed);
+    atomic_store_explicit(&z->seq, s + 1ull, memory_order_relaxed);
+    atomic_thread_fence(memory_order_release);
+}
+
+static void zzf_seq_end(void *ctx) {
+    zzf_olc *z = (zzf_olc *)ctx;
+    uint64_t s = atomic_load_explicit(&z->seq, memory_order_relaxed);
+    atomic_store_explicit(&z->seq, s + 1ull, memory_order_release);
+}
+
+static inline uint32_t tls_geom_skip(uint64_t *rng, uint64_t *bits, int *bleft, uint8_t shift) {
+    const uint64_t mask = (1ull << shift) - 1ull;
+    uint32_t skip = 1u;
+    for (;;) {
+        if (*bleft < (int)shift) {
+            *bits = splitmix64_k((*rng += 0x9E3779B97F4A7C15ull));
+            *bleft = 64;
+        }
+        uint64_t chunk = *bits & mask;
+        *bits >>= shift;
+        *bleft -= (int)shift;
+        if (chunk == 0) return skip;
+        skip++;
+    }
+}
+
 static inline bool zzf_olc_find(zzf_olc *z, uint64_t key, uint64_t *out,
                                 bool is_write, uint64_t new_val,
-                                uint64_t *tls_rng, bool do_learn) {
+                                uint64_t *tls_rng, uint64_t *tls_bits, int *tls_bleft,
+                                uint32_t *tls_skip, uint64_t *tls_elapsed,
+                                uint64_t *tls_retries, bool do_learn) {
     uint64_t val = 0;
     uint32_t found_id = 0;
     for (;;) {
         uint64_t s1 = atomic_load_explicit(&z->seq, memory_order_acquire);
-        if (s1 & 1ull) { __asm__ volatile("pause" ::: "memory"); continue; }
+        if (s1 & 1ull) {
+            (*tls_retries)++;
+#if defined(__x86_64__) || defined(_M_X64)
+            __asm__ volatile("pause" ::: "memory");
+#endif
+            continue;
+        }
         const zzf_node *P = z->tree.pool;
-        uint32_t cur = z->tree.root;
+        uint32_t cur = __atomic_load_n(&z->tree.root, __ATOMIC_RELAXED);
         while (cur) {
-            uint64_t k = P[cur].key;
-            if (key < k)      cur = P[cur].left;
-            else if (k < key) cur = P[cur].right;
+            uint64_t k = __atomic_load_n(&P[cur].key, __ATOMIC_RELAXED);
+            if (key < k)      cur = __atomic_load_n(&P[cur].left, __ATOMIC_RELAXED);
+            else if (k < key) cur = __atomic_load_n(&P[cur].right, __ATOMIC_RELAXED);
             else break;
         }
         found_id = cur;
-        if (cur) {
-            if (is_write) {
-                __atomic_store_n(&z->tree.pool[cur].val, new_val, __ATOMIC_RELAXED);
-                val = new_val;
-            } else {
-                val = __atomic_load_n(&P[cur].val, __ATOMIC_RELAXED);
-            }
+        if (cur && !is_write) {
+            val = __atomic_load_n(&P[cur].val, __ATOMIC_RELAXED);
         }
-        uint64_t s2 = atomic_load_explicit(&z->seq, memory_order_acquire);
+        /* Boehm (2012): acquire fence BEFORE reading s2 prevents payload
+         * loads from sinking past the closing sequence check. */
+        atomic_thread_fence(memory_order_acquire);
+        uint64_t s2 = atomic_load_explicit(&z->seq, memory_order_relaxed);
         if (s1 == s2) break;
+        (*tls_retries)++;
+    }
+    if (found_id && is_write) {
+        /* Slot key is immutable (no deletes/reallocs during benchmark);
+         * val is accessed atomically relaxed everywhere. */
+        __atomic_store_n(&z->tree.pool[found_id].val, new_val, __ATOMIC_RELAXED);
+        val = new_val;
     }
     if (out) *out = val;
 
-    /* Rare sampled learning (1 in 64 lookups): only takes writer lock on sample */
-    if (do_learn && found_id) {
-        uint64_t r = (*tls_rng += 0x9E3779B97F4A7C15ull);
-        if ((r & 63ull) == 0) {
-            if (pthread_mutex_trylock(&z->wlock) == 0) {
-                atomic_fetch_add_explicit(&z->seq, 1ull, memory_order_release);
-                uint64_t dummy;
-                zzf_find(&z->tree, key, &dummy);
-                atomic_fetch_add_explicit(&z->seq, 1ull, memory_order_release);
+    if (do_learn) {
+        (*tls_elapsed)++;
+        if (--(*tls_skip) == 0) {
+            *tls_skip = tls_geom_skip(tls_rng, tls_bits, tls_bleft, CONC_SAMPLE_SHIFT);
+            if (found_id && pthread_mutex_trylock(&z->wlock) == 0) {
+                /* Seqlock is flipped strictly inside rerank() via hooks,
+                 * so counter-only updates and decay scans NEVER abort readers. */
+                zzf_observe_sampled(&z->tree, key, *tls_elapsed);
+                *tls_elapsed = 0;
                 pthread_mutex_unlock(&z->wlock);
             }
         }
@@ -317,26 +378,36 @@ static size_t    g_n;
 
 typedef struct {
     int      s;
-    size_t   from, to;
+    size_t   tid, nthreads, ops;
     uint64_t seed;
     uint64_t acc;
+    uint64_t retries;
 } job;
 
 static void *worker(void *arg) {
     job *j = (job *)arg;
     uint64_t acc = 0;
+    uint64_t retries = 0;
     uint64_t rng = j->seed;
-    for (size_t k = j->from; k < j->to; k++) {
+    uint64_t sbits = 0;
+    int      sbleft = 0;
+    uint32_t sskip = tls_geom_skip(&rng, &sbits, &sbleft, CONC_SAMPLE_SHIFT);
+    uint64_t elapsed = 0;
+    /* Strided iteration ensures all threads experience the exact same shifting
+     * hotspot phase concurrently rather than splitting phases across threads. */
+    for (size_t k = j->tid; k < j->ops; k += j->nthreads) {
         uint64_t key = g_trace[k];
         bool w = g_is_write[k] != 0;
         uint64_t out = 0;
         switch (j->s) {
         case S_ZZF_LEARNED:
-            zzf_olc_find(&g_zz_learn, key, &out, w, key ^ k, &rng, true);
+            zzf_olc_find(&g_zz_learn, key, &out, w, key ^ k,
+                         &rng, &sbits, &sbleft, &sskip, &elapsed, &retries, true);
             acc += out;
             break;
         case S_ZZF_ORACLE:
-            zzf_olc_find(&g_zz_oracle, key, &out, w, key ^ k, &rng, false);
+            zzf_olc_find(&g_zz_oracle, key, &out, w, key ^ k,
+                         &rng, &sbits, &sbleft, &sskip, &elapsed, &retries, false);
             acc += out;
             break;
         case S_BTREE_OLC:
@@ -344,7 +415,7 @@ static void *worker(void *arg) {
             else   { obt_find_olc(&g_obt, key, &out); acc += out; }
             break;
         case S_ART_OLC: {
-            uint64_t *vp = art_find(&g_art, key);
+            uint64_t *vp = art_find_ptr_ro(&g_art, key);
             if (vp) {
                 if (w) { __atomic_store_n(vp, key ^ k, __ATOMIC_RELAXED); acc += (key ^ k); }
                 else   { acc += __atomic_load_n(vp, __ATOMIC_RELAXED); }
@@ -384,6 +455,7 @@ static void *worker(void *arg) {
         }
     }
     j->acc = acc;
+    j->retries = retries;
     return NULL;
 }
 
@@ -422,117 +494,168 @@ int main(int argc, char **argv) {
     size_t ops = argc > 2 ? (size_t)atoll(argv[2]) : 4000000;
     const char *out_path = argc > 3 ? argv[3] : "engine/results/trackA_concurrent.csv";
     int sparse_keys = argc > 4 ? atoi(argv[4]) : 1;
+    int reps = argc > 5 ? atoi(argv[5]) : 3;
     size_t n = (size_t)1 << lg;
+    size_t warm_ops = ops / 4;
     g_n = n;
 
     uint64_t *perm = (uint64_t *)malloc(n * sizeof *perm);
     uint64_t *ins = (uint64_t *)malloc(n * sizeof *ins);
     uint64_t *trace_idx = (uint64_t *)malloc(ops * sizeof *trace_idx);
+    uint64_t *warm_idx = (uint64_t *)malloc(warm_ops * sizeof *warm_idx);
+    uint64_t *warm_trace = (uint64_t *)malloc(warm_ops * sizeof *warm_trace);
     g_trace = (uint64_t *)malloc(ops * sizeof *g_trace);
     g_is_write = (uint8_t *)malloc(ops * sizeof *g_is_write);
     uint32_t *counts = (uint32_t *)malloc(n * sizeof *counts);
 
     FILE *f = fopen(out_path, "w");
     if (!f) { perror(out_path); return 1; }
-    fprintf(f, "key_mode,workload,write_pct,structure,threads,n,ops,mops_per_s\n");
+    fprintf(f, "key_mode,workload,write_pct,structure,threads,rep,n,ops,mops_per_s,promos,demotions,retries\n");
 
     const int thread_counts[] = {1, 2, 4, 8, 12};
     const int n_tc = 5;
     const int write_pcts[] = {0, 5, 10};
     const int n_wp = 3;
 
-    printf("Track A Exp 3 (%s keys): n = 2^%d = %zu, ops = %zu\n",
-           sparse_keys ? "sparse64" : "dense", lg, n, ops);
+    printf("Track A Exp 3 (%s keys): n = 2^%d = %zu, ops = %zu, reps = %d (isolated state, independent warmup, strided phases)\n",
+           sparse_keys ? "sparse64" : "dense", lg, n, ops, reps);
 
     for (int w = 0; w < W_COUNT; w++) {
-        g_rs = 0xC0FFEE123456789ull + (uint64_t)(w * 997);
-        for (size_t i = 0; i < n; i++) perm[i] = i;
-        for (size_t i = n - 1; i > 0; i--) { size_t j = rnd() % (i + 1); uint64_t t = perm[i]; perm[i] = perm[j]; perm[j] = t; }
-        gen_trace(w, trace_idx, ops, perm, n);
-        memset(counts, 0, n * sizeof *counts);
-        for (size_t k = 0; k < ops; k++) counts[trace_idx[k]]++;
-        for (size_t i = 0; i < n; i++) ins[i] = i;
-        for (size_t i = n - 1; i > 0; i--) { size_t j = rnd() % (i + 1); uint64_t t = ins[i]; ins[i] = ins[j]; ins[j] = t; }
-
-        for (size_t k = 0; k < ops; k++)
-            g_trace[k] = sparse_keys ? splitmix64_k(trace_idx[k]) : trace_idx[k];
-
-        /* Build all structures once per workload */
-        zzf_init(&g_zz_learn.tree, ZZF_LEARNED, n, 1, (double)n);
-        atomic_init(&g_zz_learn.seq, 0);
-        pthread_mutex_init(&g_zz_learn.wlock, NULL);
-
-        zzf_init(&g_zz_oracle.tree, ZZF_BIASED, n, 1, (double)n);
-        atomic_init(&g_zz_oracle.seq, 0);
-        pthread_mutex_init(&g_zz_oracle.wlock, NULL);
-
-        memset(&g_obt, 0, sizeof g_obt);
-        art_init(&g_art);
-        sp_init(&g_sp_samp);
-        sp_init(&g_sp_mu);
-
-        for (size_t i = 0; i < n; i++) {
-            uint64_t k = sparse_keys ? splitmix64_k(ins[i]) : ins[i];
-            double wt = (double)counts[ins[i]] * (double)n / (double)ops;
-            zzf_insert(&g_zz_learn.tree, k, k, 1.0);
-            zzf_insert(&g_zz_oracle.tree, k, k, wt);
-            obt_insert_bulk(&g_obt, k, k);
-            art_insert(&g_art, k, k);
-            sp_insert(&g_sp_samp, k, k);
-            sp_insert(&g_sp_mu, k, k);
-        }
-
-        /* Warm up learned zip-zip with 1M single-threaded ops so steady-state bias is active */
-        uint64_t dummy_out = 0;
-        for (size_t k = 0; k < ops / 4; k++) zzf_find(&g_zz_learn.tree, g_trace[k], &dummy_out);
-
         for (int wi = 0; wi < n_wp; wi++) {
             int wp = write_pcts[wi];
-            for (size_t k = 0; k < ops; k++)
-                g_is_write[k] = (wp > 0 && (rnd() % 100u) < (uint64_t)wp) ? 1 : 0;
-
-            printf("\n[%s | %d%% writes] Throughput (Mops/s)\n", wname[w], wp);
+            printf("\n[%s | %d%% writes] Mean Throughput (Mops/s) over %d reps\n", wname[w], wp, reps);
             printf("  %-15s", "structure");
             for (int ti = 0; ti < n_tc; ti++) printf("%8dT", thread_counts[ti]);
             printf("\n");
 
+            double sum_mops[S_COUNT][5] = {{0}};
+            for (int rep = 1; rep <= reps; rep++) {
+                g_rs = 0xC0FFEE123456789ull + (uint64_t)(w * 997 + rep * 100003 + wi * 31);
+                for (size_t i = 0; i < n; i++) perm[i] = i;
+                for (size_t i = n - 1; i > 0; i--) { size_t j = rnd() % (i + 1); uint64_t t = perm[i]; perm[i] = perm[j]; perm[j] = t; }
+                /* Independent warmup trace (never overlaps measured trace!) */
+                gen_trace(w, warm_idx, warm_ops, perm, n);
+                gen_trace(w, trace_idx, ops, perm, n);
+                memset(counts, 0, n * sizeof *counts);
+                for (size_t k = 0; k < ops; k++) counts[trace_idx[k]]++;
+                for (size_t i = 0; i < n; i++) ins[i] = i;
+                for (size_t i = n - 1; i > 0; i--) { size_t j = rnd() % (i + 1); uint64_t t = ins[i]; ins[i] = ins[j]; ins[j] = t; }
+                for (size_t k = 0; k < warm_ops; k++)
+                    warm_trace[k] = sparse_keys ? splitmix64_k(warm_idx[k]) : warm_idx[k];
+                for (size_t k = 0; k < ops; k++) {
+                    g_trace[k] = sparse_keys ? splitmix64_k(trace_idx[k]) : trace_idx[k];
+                    g_is_write[k] = (wp > 0 && (rnd() % 100u) < (uint64_t)wp) ? 1 : 0;
+                }
+
+                for (int s = 0; s < S_COUNT; s++) {
+                    for (int ti = 0; ti < n_tc; ti++) {
+                        int T = thread_counts[ti];
+                        /* Fresh uncontaminated structure per (workload, write_pct, rep, threads) cell */
+                        if (s == S_ZZF_LEARNED) {
+                            zzf_init(&g_zz_learn.tree, ZZF_LEARNED, n, (uint64_t)rep, (double)n);
+                            zzf_set_config(&g_zz_learn.tree, CONC_SAMPLE_SHIFT, 16, 2);
+                            atomic_init(&g_zz_learn.seq, 0);
+                            pthread_mutex_init(&g_zz_learn.wlock, NULL);
+                            g_zz_learn.tree.on_mutate_begin = zzf_seq_begin;
+                            g_zz_learn.tree.on_mutate_end = zzf_seq_end;
+                            g_zz_learn.tree.mutate_ctx = &g_zz_learn;
+                            for (size_t i = 0; i < n; i++) {
+                                uint64_t k = sparse_keys ? splitmix64_k(ins[i]) : ins[i];
+                                zzf_insert(&g_zz_learn.tree, k, k, 1.0);
+                            }
+                            uint64_t dummy_out = 0;
+                            for (size_t k = 0; k < warm_ops; k++) zzf_find(&g_zz_learn.tree, warm_trace[k], &dummy_out);
+                            memset(&g_zz_learn.tree.st, 0, sizeof g_zz_learn.tree.st);
+                        } else if (s == S_ZZF_ORACLE) {
+                            zzf_init(&g_zz_oracle.tree, ZZF_BIASED, n, (uint64_t)rep, (double)n);
+                            atomic_init(&g_zz_oracle.seq, 0);
+                            pthread_mutex_init(&g_zz_oracle.wlock, NULL);
+                            for (size_t i = 0; i < n; i++) {
+                                uint64_t k = sparse_keys ? splitmix64_k(ins[i]) : ins[i];
+                                double wt = (double)counts[ins[i]] * (double)n / (double)ops;
+                                zzf_insert(&g_zz_oracle.tree, k, k, wt);
+                            }
+                        } else if (s == S_BTREE_OLC) {
+                            memset(&g_obt, 0, sizeof g_obt);
+                            for (size_t i = 0; i < n; i++) {
+                                uint64_t k = sparse_keys ? splitmix64_k(ins[i]) : ins[i];
+                                obt_insert_bulk(&g_obt, k, k);
+                            }
+                        } else if (s == S_ART_OLC) {
+                            art_init(&g_art);
+                            for (size_t i = 0; i < n; i++) {
+                                uint64_t k = sparse_keys ? splitmix64_k(ins[i]) : ins[i];
+                                art_insert(&g_art, k, k);
+                            }
+                        } else if (s == S_SPLAY_SAMPLED) {
+                            sp_init(&g_sp_samp);
+                            for (size_t i = 0; i < n; i++) {
+                                uint64_t k = sparse_keys ? splitmix64_k(ins[i]) : ins[i];
+                                sp_insert(&g_sp_samp, k, k);
+                            }
+                        } else if (s == S_SPLAY_MUTEX) {
+                            sp_init(&g_sp_mu);
+                            for (size_t i = 0; i < n; i++) {
+                                uint64_t k = sparse_keys ? splitmix64_k(ins[i]) : ins[i];
+                                sp_insert(&g_sp_mu, k, k);
+                            }
+                        }
+
+                        pthread_t th[32];
+                        job jobs[32];
+                        double t0 = now_ns();
+                        for (int i = 0; i < T; i++) {
+                            jobs[i] = (job){s, (size_t)i, (size_t)T, ops,
+                                               0x1234567ull * (uint64_t)(i + 1 + rep * 37), 0, 0};
+                            pthread_create(&th[i], NULL, worker, &jobs[i]);
+                        }
+                        uint64_t tot_retries = 0;
+                        for (int i = 0; i < T; i++) { pthread_join(th[i], NULL); tot_retries += jobs[i].retries; }
+                        double mops = (double)ops / ((now_ns() - t0) / 1e3);
+                        uint64_t promos = 0, demots = 0;
+                        if (s == S_ZZF_LEARNED) {
+                            promos = g_zz_learn.tree.st.restructures;
+                            demots = g_zz_learn.tree.st.demotions;
+                        }
+                        sum_mops[s][ti] += mops;
+                        fprintf(f, "%s,%s,%d,%s,%d,%d,%zu,%zu,%.3f,%llu,%llu,%llu\n",
+                                sparse_keys ? "sparse64" : "dense",
+                                wname[w], wp, sname[s], T, rep, n, ops, mops,
+                                (unsigned long long)promos,
+                                (unsigned long long)demots,
+                                (unsigned long long)tot_retries);
+                        fflush(f);
+
+                        if (s == S_ZZF_LEARNED) {
+                            zzf_destroy(&g_zz_learn.tree);
+                            pthread_mutex_destroy(&g_zz_learn.wlock);
+                        } else if (s == S_ZZF_ORACLE) {
+                            zzf_destroy(&g_zz_oracle.tree);
+                            pthread_mutex_destroy(&g_zz_oracle.wlock);
+                        } else if (s == S_BTREE_OLC) {
+                            obt_free_rec(g_obt.root);
+                            g_obt.root = NULL;
+                        } else if (s == S_ART_OLC) {
+                            art_destroy(&g_art);
+                        } else if (s == S_SPLAY_SAMPLED) {
+                            sp_destroy(&g_sp_samp);
+                        } else if (s == S_SPLAY_MUTEX) {
+                            sp_destroy(&g_sp_mu);
+                        }
+                    }
+                }
+            }
             for (int s = 0; s < S_COUNT; s++) {
                 printf("  %-15s", sname[s]);
-                for (int ti = 0; ti < n_tc; ti++) {
-                    int T = thread_counts[ti];
-                    pthread_t th[32];
-                    job jobs[32];
-                    double t0 = now_ns();
-                    for (int i = 0; i < T; i++) {
-                        jobs[i] = (job){s, ops * (size_t)i / (size_t)T,
-                                           ops * (size_t)(i + 1) / (size_t)T,
-                                           0x1234567ull * (uint64_t)(i + 1), 0};
-                        pthread_create(&th[i], NULL, worker, &jobs[i]);
-                    }
-                    for (int i = 0; i < T; i++) pthread_join(th[i], NULL);
-                    double mops = (double)ops / ((now_ns() - t0) / 1e3);
-                    printf("%9.2f", mops);
-                    fprintf(f, "%s,%s,%d,%s,%d,%zu,%zu,%.3f\n",
-                            sparse_keys ? "sparse64" : "dense",
-                            wname[w], wp, sname[s], T, n, ops, mops);
-                }
+                for (int ti = 0; ti < n_tc; ti++) printf("%9.2f", sum_mops[s][ti] / reps);
                 printf("\n");
-                fflush(stdout);
-                fflush(f);
             }
+            fflush(stdout);
         }
-
-        zzf_destroy(&g_zz_learn.tree);
-        pthread_mutex_destroy(&g_zz_learn.wlock);
-        zzf_destroy(&g_zz_oracle.tree);
-        pthread_mutex_destroy(&g_zz_oracle.wlock);
-        obt_free_rec(g_obt.root);
-        art_destroy(&g_art);
-        sp_destroy(&g_sp_samp);
-        sp_destroy(&g_sp_mu);
     }
 
     fclose(f);
-    free(perm); free(ins); free(trace_idx); free(g_trace); free(g_is_write); free(counts);
+    free(perm); free(ins); free(trace_idx); free(warm_idx); free(warm_trace);
+    free(g_trace); free(g_is_write); free(counts);
     return 0;
 }
