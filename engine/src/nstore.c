@@ -21,17 +21,25 @@ typedef int fh_t;
 
 static void die(const char *what) { fprintf(stderr, "nstore: %s failed\n", what); abort(); }
 
+/* Benchmarks only: NS_COUNT_ONLY=1 goes through the OS cache and skips
+ * flushes. Request counts and bytes are unchanged; timings are meaningless
+ * and nothing is durable. */
+static bool count_only(void) {
+    static int v = -1;
+    if (v < 0) { const char *e = getenv("NS_COUNT_ONLY"); v = e && *e == '1'; }
+    return v == 1;
+}
 static fh_t f_open(const char *path, bool create) {
 #ifdef _WIN32
     HANDLE h = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, 0, NULL,
                            create ? CREATE_ALWAYS : OPEN_EXISTING,
-                           FILE_ATTRIBUTE_NORMAL | FILE_FLAG_NO_BUFFERING, NULL);
+                           FILE_ATTRIBUTE_NORMAL | (count_only() ? 0 : FILE_FLAG_NO_BUFFERING), NULL);
     if (h == INVALID_HANDLE_VALUE) return NULL;
     return h;
 #else
     int fl = O_RDWR | (create ? O_CREAT | O_TRUNC : 0);
 #  ifdef O_DIRECT
-    fl |= O_DIRECT;
+    if (!count_only()) fl |= O_DIRECT;
 #  endif
     int fd = open(path, fl, 0644);
     return fd;
@@ -69,6 +77,7 @@ static void f_pwrite(fh_t f, const void *buf, size_t len, uint64_t off) {
 #endif
 }
 static void f_sync(fh_t f) {
+    if (count_only()) return;
 #ifdef _WIN32
     if (!FlushFileBuffers(f)) die("flush");
 #else
@@ -160,6 +169,7 @@ struct nstore {
     /* checkpoint */
     uint64_t seq, map_blk; uint32_t map_nblk;
     uint8_t *stage; size_t stage_cap;
+    ns_write_hook hook; void *hook_ctx;
     ns_stats st;
 };
 
@@ -234,6 +244,7 @@ static uint32_t nblk_for(uint32_t bytes) {
 static void write_node(nstore *s, nid_t id) {
     ns_entry *x = &s->e[id];
     uint32_t nb = nblk_for(x->bytes);
+    if (s->hook) s->hook(s->hook_ctx, id, x->buf, x->bytes);
     if (!(x->cur_blk && x->cur_blk != x->ck_blk && x->cur_nblk == nb)) {
         if (x->cur_blk && x->cur_blk != x->ck_blk) ext_free(s, x->cur_blk, x->cur_nblk);
         x->cur_blk = ext_alloc(s, nb);
@@ -591,6 +602,7 @@ size_t ns_resident_bytes(const nstore *s) { return s->resident; }
 size_t ns_pinned_bytes(const nstore *s) { return s->pinned; }
 size_t ns_overhead_bytes(const nstore *s) { return s->ne * (sizeof(ns_entry) + sizeof(uint16_t)); }
 uint64_t ns_file_blocks(const nstore *s) { return s->end; }
+void ns_set_write_hook(nstore *s, ns_write_hook fn, void *ctx) { s->hook = fn; s->hook_ctx = ctx; }
 const ns_stats *ns_get_stats(const nstore *s) { return &s->st; }
 void ns_reset_stats(nstore *s) { memset(&s->st, 0, sizeof s->st); }
 

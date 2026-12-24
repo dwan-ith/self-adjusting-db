@@ -44,6 +44,9 @@ typedef struct ns_entry {          /* 32 bytes: the per-node DRAM cost  */
 #define NS_RING_NONE 0xFFFFFFu
 
 typedef struct nstore nstore;
+/* Called with a node's contents just before they are written to disk. It
+ * must not call back into the store. */
+typedef void (*ns_write_hook)(void *ctx, nid_t id, const void *buf, uint32_t bytes);
 
 /* Open or create. budget = DRAM bytes for resident nodes (pinned + cached).
  * On open, *meta and *meta_len receive the caller's blob from the last
@@ -80,6 +83,7 @@ size_t  ns_resident_bytes(const nstore *s);
 size_t  ns_pinned_bytes(const nstore *s);
 size_t  ns_overhead_bytes(const nstore *s);   /* mapping table              */
 uint64_t ns_file_blocks(const nstore *s);
+void    ns_set_write_hook(nstore *s, ns_write_hook fn, void *ctx);
 const ns_stats *ns_get_stats(const nstore *s);
 void    ns_reset_stats(nstore *s);
 /* Drop every unpinned, clean resident node (cold-start a measurement). */

@@ -19,6 +19,7 @@ struct dbt {
     size_t size;
     int height, unsynced, sync_every;
     bool replaying, pin_inner;
+    nid_t last_leaf; int last_n;
 };
 
 typedef struct { uint32_t magic, vs; uint32_t root, height; uint64_t size; } dbt_meta;
@@ -109,8 +110,10 @@ static nid_t find_leaf(dbt *t, uint64_t key, void **leaf) {
         x = ns_fix(t->ns, id);
     }
     *leaf = x;
+    t->last_leaf = id; t->last_n = BH(x)->n;
     return id;
 }
+void dbt_last_leaf(const dbt *t, nid_t *id, int *n) { *id = t->last_leaf; *n = t->last_n; }
 
 bool dbt_get(dbt *t, uint64_t key, void *out) {
     void *x;

@@ -30,6 +30,7 @@ void   dbt_checkpoint(dbt *t);
 void   dbt_set_budget(dbt *t, size_t budget);
 void   dbt_pin_inner(dbt *t, bool on);      /* keep every inner node resident */
 size_t dbt_dram_bytes(const dbt *t);
+void   dbt_last_leaf(const dbt *t, nid_t *id, int *n);   /* leaf of the last get */
 size_t dbt_size(const dbt *t);
 nstore *dbt_store(dbt *t);
 bool   dbt_validate(dbt *t);
