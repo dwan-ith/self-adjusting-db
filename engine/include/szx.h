@@ -89,6 +89,7 @@ size_t szx_dram_bytes(const szx *db);
 const szx_stats *szx_get_stats(const szx *db);
 nstore *szx_store(szx *db);
 void  szx_reset_stats(szx *db);
+uint64_t szx_shape_hash(szx *db);         /* logical tree digest (test)     */
 bool  szx_validate(szx *db);              /* full structural check (test)    */
 
 #endif

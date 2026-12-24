@@ -1078,3 +1078,39 @@ bool szx_validate(szx *db) {
            && v.buckets == db->hm_n && db->hot_count <= (db->hot_cap ? db->hot_cap : db->hot_count)
            && ns_validate(db->ns);
 }
+
+/* ---------------- canonical shape ----------------
+ * A digest of the logical tree: levels, keys, values and nesting. Node ids,
+ * capacities and file offsets are storage accidents and are left out. Two
+ * databases with equal (records, seed, bands) must agree whatever happened
+ * to them before. Reads every node; for tests. */
+static uint64_t sh_add(uint64_t h, const void *p, size_t n) {
+    const uint8_t *b = (const uint8_t *)p;
+    while (n >= 8) { uint64_t w; memcpy(&w, b, 8); h = mix(h ^ w); b += 8; n -= 8; }
+    uint64_t w = n; if (n) memcpy(&w, b, n);
+    return mix(h ^ w ^ ((uint64_t)n << 56));
+}
+static uint64_t sh_rec(szx *db, ref_t r) {
+    void *x = fx(db, r);
+    int n = H(x)->n;
+    uint64_t h = mix(0x5A5Aull + ((uint64_t)H(x)->level << 32) + (uint64_t)n);
+    h = sh_add(h, K(x), (size_t)n * 8);
+    if (ISLEAF(r)) {
+        uint32_t vs = db->cfg.vsize;
+        hbkt *b = hm_get(db, ID(r));
+        for (int j = 0; j < n; j++) {
+            int i = b ? bk_find(b, K(x)[j]) : -1;       /* the current value may be the hot copy */
+            h = sh_add(h, i >= 0 ? (void *)(BV(db, b) + (size_t)i * vs) : (void *)VAL(db, x, j), vs);
+        }
+    } else for (int i = 0; i <= n; i++) {
+        uint64_t c = sh_rec(db, CH(x)[i]);
+        h = mix(h ^ c);
+    }
+    ns_unfix(db->ns, ID(r));
+    return h;
+}
+uint64_t szx_shape_hash(szx *db) {
+    uint64_t h = sh_rec(db, db->root);
+    ns_unfix_all(db->ns);
+    return h;
+}
