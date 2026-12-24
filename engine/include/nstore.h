@@ -30,7 +30,10 @@ typedef uint32_t nid_t;                 /* 0 = null */
 typedef struct {
     uint64_t reads, writes;             /* node extent I/Os                */
     uint64_t read_bytes, write_bytes;
-    uint64_t hits, misses, evictions, dirty_evictions;
+    uint64_t read_ns_total, write_ns_total;
+    double   ewma_read_lat_us, ewma_read_bw_b_per_us;
+    double   ewma_write_lat_us, ewma_write_bw_b_per_us;
+    uint64_t hits, misses, evictions, dirty_evictions, evict_hook_calls;
     uint64_t checkpoints, flushes;
 } ns_stats;
 
@@ -47,6 +50,9 @@ typedef struct nstore nstore;
 /* Called with a node's contents just before they are written to disk. It
  * must not call back into the store. */
 typedef void (*ns_write_hook)(void *ctx, nid_t id, const void *buf, uint32_t bytes);
+/* Called with a node's contents just before it is evicted from DRAM (after any
+ * dirty writeback). Must not call back into the store. */
+typedef void (*ns_evict_hook)(void *ctx, nid_t id, const void *buf, uint32_t bytes);
 
 /* Open or create. budget = DRAM bytes for resident nodes (pinned + cached).
  * On open, *meta and *meta_len receive the caller's blob from the last
@@ -72,7 +78,17 @@ uint32_t ns_bytes(const nstore *s, nid_t id);
 size_t  ns_node_slots(const nstore *s);          /* ids are < this          */
 /* A uniformly sampled unpinned resident node (0 if none): r is random.  */
 nid_t   ns_sample_cached(const nstore *s, uint64_t r);
+nid_t   ns_sample_cached_ex(const nstore *s, uint64_t r, uint32_t *bytes_out, unsigned *ref_out);
 size_t  ns_cached_count(const nstore *s);        /* unpinned resident nodes */
+void    ns_set_clock_weight(nstore *s, nid_t id, unsigned weight);
+size_t  ns_evict_id(nstore *s, nid_t id);        /* evict one unpinned, unfixed node; returns freed bytes */
+
+/* Device I/O cost model: L(S) = alpha_us + S / beta_b_per_us. */
+void    ns_set_device_model(nstore *s, double alpha_r_us, double beta_r_b_us,
+                            double alpha_w_us, double beta_w_b_us);
+void    ns_get_device_model(const nstore *s, double *alpha_r_us, double *beta_r_b_us,
+                            double *alpha_w_us, double *beta_w_b_us);
+void    ns_calibrate_device(nstore *s);
 
 /* Durable checkpoint of every node plus the caller's meta blob; `lsn` is
  * the redo-log position the checkpoint includes.                           */
@@ -84,6 +100,7 @@ size_t  ns_pinned_bytes(const nstore *s);
 size_t  ns_overhead_bytes(const nstore *s);   /* mapping table              */
 uint64_t ns_file_blocks(const nstore *s);
 void    ns_set_write_hook(nstore *s, ns_write_hook fn, void *ctx);
+void    ns_set_evict_hook(nstore *s, ns_evict_hook fn, void *ctx);
 const ns_stats *ns_get_stats(const nstore *s);
 void    ns_reset_stats(nstore *s);
 /* Drop every unpinned, clean resident node (cold-start a measurement). */

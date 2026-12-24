@@ -1,0 +1,6 @@
+engine,disk_tree,hot_index,policy,workload,trace_mode,seed,n,vsize,budget_pct,ops,ops_per_s,mean_us,p50_us,p99_us,p999_us,data_reads_op,data_read_bytes_op,data_writes_op,data_write_bytes_op,wal_bytes_op,wal_fsyncs_op,peak_dram_bytes,budget_bytes,rec_dram_pct,page_dram_pct,state_1to2,state_2to1,meas_io_us_op,dram_ok
+adse_page,btree,hash,page_only,multiphase,synthetic,1,65536,120,5.00,60000,7637.5,130.68,109.80,561.70,912.00,1.02222,4187.0,0.06957,284.9,11.1,0.00120,416410,419430,0.15,35.99,0,0,107.119,1
+adse_rec,btree,hash,rec_only,multiphase,synthetic,1,65536,120,5.00,60000,7218.1,138.31,110.00,695.70,1252.50,1.04935,4298.1,0.05823,238.5,11.1,0.00120,418682,419430,14.96,21.40,0,0,113.172,1
+adse_kappa,btree,hash,density_kappa,multiphase,synthetic,1,65536,120,5.00,60000,7542.3,132.36,109.80,605.60,941.30,1.04408,4276.6,0.05923,242.6,11.1,0.00120,418682,419430,12.64,23.35,0,0,107.923,1
+adse_cost,btree,hash,cost_model,multiphase,synthetic,1,65536,120,5.00,60000,7509.3,132.94,110.70,660.70,992.70,1.04637,4285.9,0.06013,246.3,11.1,0.00120,418682,419430,14.96,21.40,1272,67,107.603,1
+adse_cost_adapt,btree,hash,cost_adapt,multiphase,synthetic,1,65536,120,5.00,60000,7519.5,132.77,111.10,618.90,943.90,1.04655,4286.7,0.06087,249.3,11.1,0.00120,419506,419430,12.64,22.37,1462,84,107.394,1

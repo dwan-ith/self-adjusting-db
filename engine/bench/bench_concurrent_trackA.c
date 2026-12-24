@@ -251,14 +251,20 @@ static inline bool zzf_olc_find(zzf_olc *z, uint64_t key, uint64_t *out,
     for (;;) {
         uint64_t s1 = atomic_load_explicit(&z->seq, memory_order_acquire);
         if (s1 & 1ull) { __asm__ volatile("pause" ::: "memory"); continue; }
-        const zzf_node *P = z->tree.pool;
-        uint32_t cur = z->tree.root;
+        /* C11 memory-model-safe optimistic traversal via relaxed atomic loads
+         * bounded by acquire fences and seqlock validation. */
+        const zzf_node *P = __atomic_load_n(&z->tree.pool, __ATOMIC_RELAXED);
+        uint32_t cap = __atomic_load_n(&z->tree.cap, __ATOMIC_RELAXED);
+        uint32_t cur = __atomic_load_n(&z->tree.root, __ATOMIC_RELAXED);
+        bool bad = false;
         while (cur) {
-            uint64_t k = P[cur].key;
-            if (key < k)      cur = P[cur].left;
-            else if (k < key) cur = P[cur].right;
+            if (cur >= cap) { bad = true; break; }
+            uint64_t k = __atomic_load_n(&P[cur].key, __ATOMIC_RELAXED);
+            if (key < k)      cur = __atomic_load_n(&P[cur].left, __ATOMIC_RELAXED);
+            else if (k < key) cur = __atomic_load_n(&P[cur].right, __ATOMIC_RELAXED);
             else break;
         }
+        if (bad) continue;
         found_id = cur;
         if (cur) {
             if (is_write) {
@@ -268,19 +274,24 @@ static inline bool zzf_olc_find(zzf_olc *z, uint64_t key, uint64_t *out,
                 val = __atomic_load_n(&P[cur].val, __ATOMIC_RELAXED);
             }
         }
+        atomic_thread_fence(memory_order_acquire);
         uint64_t s2 = atomic_load_explicit(&z->seq, memory_order_acquire);
         if (s1 == s2) break;
     }
     if (out) *out = val;
 
-    /* Rare sampled learning (1 in 64 lookups): only takes writer lock on sample */
+    /* Single-layer sampled learning (1 in 8 lookups matching single-thread rate;
+     * underlying zzf_tree has sample_mask=0 to eliminate double-sampling). */
     if (do_learn && found_id) {
         uint64_t r = (*tls_rng += 0x9E3779B97F4A7C15ull);
-        if ((r & 63ull) == 0) {
+        r = (r ^ (r >> 30)) * 0xBF58476D1CE4E5B9ull;
+        if ((r & 7ull) == 0) {
             if (pthread_mutex_trylock(&z->wlock) == 0) {
                 atomic_fetch_add_explicit(&z->seq, 1ull, memory_order_release);
+                atomic_thread_fence(memory_order_release);
                 uint64_t dummy;
                 zzf_find(&z->tree, key, &dummy);
+                atomic_thread_fence(memory_order_release);
                 atomic_fetch_add_explicit(&z->seq, 1ull, memory_order_release);
                 pthread_mutex_unlock(&z->wlock);
             }
@@ -457,34 +468,21 @@ int main(int argc, char **argv) {
         for (size_t k = 0; k < ops; k++)
             g_trace[k] = sparse_keys ? splitmix64_k(trace_idx[k]) : trace_idx[k];
 
-        /* Build all structures once per workload */
-        zzf_init(&g_zz_learn.tree, ZZF_LEARNED, n, 1, (double)n);
-        atomic_init(&g_zz_learn.seq, 0);
-        pthread_mutex_init(&g_zz_learn.wlock, NULL);
-
+        /* Build static/oracle structures once per workload (never mutated structurally) */
         zzf_init(&g_zz_oracle.tree, ZZF_BIASED, n, 1, (double)n);
         atomic_init(&g_zz_oracle.seq, 0);
         pthread_mutex_init(&g_zz_oracle.wlock, NULL);
 
         memset(&g_obt, 0, sizeof g_obt);
         art_init(&g_art);
-        sp_init(&g_sp_samp);
-        sp_init(&g_sp_mu);
 
         for (size_t i = 0; i < n; i++) {
             uint64_t k = sparse_keys ? splitmix64_k(ins[i]) : ins[i];
             double wt = (double)counts[ins[i]] * (double)n / (double)ops;
-            zzf_insert(&g_zz_learn.tree, k, k, 1.0);
             zzf_insert(&g_zz_oracle.tree, k, k, wt);
             obt_insert_bulk(&g_obt, k, k);
             art_insert(&g_art, k, k);
-            sp_insert(&g_sp_samp, k, k);
-            sp_insert(&g_sp_mu, k, k);
         }
-
-        /* Warm up learned zip-zip with 1M single-threaded ops so steady-state bias is active */
-        uint64_t dummy_out = 0;
-        for (size_t k = 0; k < ops / 4; k++) zzf_find(&g_zz_learn.tree, g_trace[k], &dummy_out);
 
         for (int wi = 0; wi < n_wp; wi++) {
             int wp = write_pcts[wi];
@@ -499,6 +497,39 @@ int main(int argc, char **argv) {
             for (int s = 0; s < S_COUNT; s++) {
                 printf("  %-15s", sname[s]);
                 for (int ti = 0; ti < n_tc; ti++) {
+                    /* Rebuild adaptive trees freshly for EVERY (write_pct, threads) cell
+                     * so prior runs never contaminate later thread-count measurements. */
+                    if (s == S_ZZF_LEARNED) {
+                        zzf_init(&g_zz_learn.tree, ZZF_LEARNED, n, 1, (double)n / 8.0);
+                        g_zz_learn.tree.sample_mask = 0; /* outer wrapper handles 1/8 sampling */
+                        atomic_init(&g_zz_learn.seq, 0);
+                        pthread_mutex_init(&g_zz_learn.wlock, NULL);
+                        for (size_t i = 0; i < n; i++) {
+                            uint64_t k = sparse_keys ? splitmix64_k(ins[i]) : ins[i];
+                            zzf_insert(&g_zz_learn.tree, k, k, 1.0);
+                        }
+                        uint64_t dummy_out = 0;
+                        g_zz_learn.tree.sample_mask = 7;
+                        g_zz_learn.tree.epoch_len = (uint64_t)n;
+                        g_zz_learn.tree.epoch_left = (uint64_t)n;
+                        for (size_t k = 0; k < ops / 4; k++) zzf_find(&g_zz_learn.tree, g_trace[k], &dummy_out);
+                        g_zz_learn.tree.sample_mask = 0;
+                        g_zz_learn.tree.epoch_len = (uint64_t)n / 8u;
+                        g_zz_learn.tree.epoch_left = g_zz_learn.tree.epoch_len;
+                    } else if (s == S_SPLAY_SAMPLED) {
+                        sp_init(&g_sp_samp);
+                        for (size_t i = 0; i < n; i++) {
+                            uint64_t k = sparse_keys ? splitmix64_k(ins[i]) : ins[i];
+                            sp_insert(&g_sp_samp, k, k);
+                        }
+                    } else if (s == S_SPLAY_MUTEX) {
+                        sp_init(&g_sp_mu);
+                        for (size_t i = 0; i < n; i++) {
+                            uint64_t k = sparse_keys ? splitmix64_k(ins[i]) : ins[i];
+                            sp_insert(&g_sp_mu, k, k);
+                        }
+                    }
+
                     int T = thread_counts[ti];
                     pthread_t th[32];
                     job jobs[32];
@@ -515,6 +546,15 @@ int main(int argc, char **argv) {
                     fprintf(f, "%s,%s,%d,%s,%d,%zu,%zu,%.3f\n",
                             sparse_keys ? "sparse64" : "dense",
                             wname[w], wp, sname[s], T, n, ops, mops);
+
+                    if (s == S_ZZF_LEARNED) {
+                        zzf_destroy(&g_zz_learn.tree);
+                        pthread_mutex_destroy(&g_zz_learn.wlock);
+                    } else if (s == S_SPLAY_SAMPLED) {
+                        sp_destroy(&g_sp_samp);
+                    } else if (s == S_SPLAY_MUTEX) {
+                        sp_destroy(&g_sp_mu);
+                    }
                 }
                 printf("\n");
                 fflush(stdout);
@@ -522,14 +562,10 @@ int main(int argc, char **argv) {
             }
         }
 
-        zzf_destroy(&g_zz_learn.tree);
-        pthread_mutex_destroy(&g_zz_learn.wlock);
         zzf_destroy(&g_zz_oracle.tree);
         pthread_mutex_destroy(&g_zz_oracle.wlock);
         obt_free_rec(g_obt.root);
         art_destroy(&g_art);
-        sp_destroy(&g_sp_samp);
-        sp_destroy(&g_sp_mu);
     }
 
     fclose(f);

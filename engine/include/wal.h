@@ -31,5 +31,8 @@ void     wal_truncate(wal *w);               /* after a durable checkpoint  */
 uint64_t wal_lsn(const wal *w);              /* last assigned lsn           */
 uint64_t wal_commits(const wal *w);
 uint64_t wal_bytes(const wal *w);
+uint64_t wal_appends(const wal *w);
+uint64_t wal_sync_ns(const wal *w);
+void     wal_reset_stats(wal *w);
 
 #endif

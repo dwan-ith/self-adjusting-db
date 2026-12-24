@@ -51,6 +51,7 @@ struct szx {
     int kappa_q;                         /* 4 log2(kappa); < 0 = density test off */
     uint64_t rng, ops_since_budget;
     uint8_t *tmpv;
+    nid_t last_leaf; int last_n;
     szx_stats st;
 };
 
@@ -736,6 +737,7 @@ bool szx_get(szx *db, uint64_t key, void *out) {
     } else {
         void *x = fx(db, lr);
         int n = H(x)->n, j = lbound(K(x), n, key);
+        db->last_leaf = leaf; db->last_n = n;
         if (j < n && K(x)[j] == key) {
             if (out) memcpy(out, VAL(db, x, j), db->cfg.vsize);
             access_cold(db, leaf, (unsigned)n, key, VAL(db, x, j));
@@ -772,6 +774,7 @@ void szx_put(szx *db, uint64_t key, const void *val) {
     }
     void *x = fx(db, lr);
     int n = H(x)->n, j = lbound(K(x), n, key);
+    db->last_leaf = leaf; db->last_n = n;
     if (j < n && K(x)[j] == key) {
         memcpy(VAL(db, x, j), val, vs);
         ns_dirty(db->ns, leaf);
@@ -781,12 +784,14 @@ void szx_put(szx *db, uint64_t key, const void *val) {
         return;
     }
     uint8_t lvl = level_of(db, key);
-    if (lvl == 0) leaf_insert_at(db, lr, x, j, key, val);
+    if (lvl == 0) { leaf_insert_at(db, lr, x, j, key, val); db->last_leaf = leaf; db->last_n = n + 1; }
     else {
         sep_insert(db, key, lvl);
         ref_t r2 = descend(db, key);
         void *y = fx(db, r2);
-        leaf_insert_at(db, r2, y, lbound(K(y), H(y)->n, key), key, val);
+        int yn = H(y)->n;
+        leaf_insert_at(db, r2, y, lbound(K(y), yn, key), key, val);
+        db->last_leaf = ID(r2); db->last_n = yn + 1;
     }
     db->size++;
     tick(db);
@@ -1113,4 +1118,17 @@ uint64_t szx_shape_hash(szx *db) {
     uint64_t h = sh_rec(db, db->root);
     ns_unfix_all(db->ns);
     return h;
+}
+void szx_last_leaf(const szx *db, nid_t *id, int *n) {
+    if (id) *id = db->last_leaf;
+    if (n)  *n  = db->last_n;
+}
+bool szx_iter_leaf_buf(const szx *db, const void *buf, szx_scan_fn fn, void *ctx) {
+    void *x = (void *)buf;
+    if (!x || H(x)->level != 0) return false;
+    int n = H(x)->n;
+    for (int i = 0; i < n; i++) {
+        if (!fn(ctx, K(x)[i], VAL(db, x, i))) break;
+    }
+    return true;
 }

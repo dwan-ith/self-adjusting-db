@@ -55,7 +55,8 @@ typedef struct {
     uint32_t   size;
     zzf_mode_t mode;
     uint64_t   rng;
-    uint32_t   sample_mask;   /* e.g. 7 (1/8) or 15 (1/16) */
+    uint32_t   sample_mask;      /* mean skip = sample_mask + 1 (0 = always) */
+    uint32_t   sample_countdown; /* oblivious geometric skip countdown */
     uint64_t   epoch_len;
     uint64_t   epoch_left;
     uint32_t   epoch;

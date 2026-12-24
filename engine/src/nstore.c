@@ -1,5 +1,6 @@
 /* nstore.c — node store on a real file. See nstore.h. */
 #include "nstore.h"
+#include "plat.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -170,6 +171,10 @@ struct nstore {
     uint64_t seq, map_blk; uint32_t map_nblk;
     uint8_t *stage; size_t stage_cap;
     ns_write_hook hook; void *hook_ctx;
+    ns_evict_hook evict_hook; void *evict_hook_ctx;
+    /* online/override physical device I/O model */
+    bool dev_override;
+    double dev_alpha_r, dev_beta_r, dev_alpha_w, dev_beta_w;
     ns_stats st;
 };
 
@@ -241,6 +246,36 @@ static uint32_t nblk_for(uint32_t bytes) {
     return (uint32_t)((sizeof(node_hdr) + bytes + NS_BLOCK - 1) / NS_BLOCK);
 }
 
+static void init_dev_model(nstore *s) {
+    /* Realistic local NVMe defaults until calibrated or overridden */
+    s->dev_alpha_r = 30.0;   s->dev_beta_r = 2000.0; /* 30 us, 2 GB/s */
+    s->dev_alpha_w = 40.0;   s->dev_beta_w = 1500.0; /* 40 us, 1.5 GB/s */
+    s->st.ewma_read_lat_us = s->dev_alpha_r;
+    s->st.ewma_read_bw_b_per_us = s->dev_beta_r;
+    s->st.ewma_write_lat_us = s->dev_alpha_w;
+    s->st.ewma_write_bw_b_per_us = s->dev_beta_w;
+}
+
+static void record_io_sample(nstore *s, bool is_write, size_t len, double dt_ns) {
+    if (is_write) s->st.write_ns_total += (uint64_t)(dt_ns > 0 ? dt_ns : 0);
+    else          s->st.read_ns_total  += (uint64_t)(dt_ns > 0 ? dt_ns : 0);
+    if (s->dev_override || count_only() || dt_ns <= 100.0) return;
+    double us = dt_ns * 1e-3;
+    /* Trimmed EWMA: clamp extreme OS/GC outlier spikes above 20x current latency */
+    double *lat = is_write ? &s->st.ewma_write_lat_us : &s->st.ewma_read_lat_us;
+    double *bw  = is_write ? &s->st.ewma_write_bw_b_per_us : &s->st.ewma_read_bw_b_per_us;
+    if (us > (*lat) * 20.0 && (*lat) > 5.0) us = (*lat) * 20.0;
+    double xfer = (double)len / (*bw > 1.0 ? *bw : 1000.0);
+    double est_alpha = us > xfer ? (us - xfer) : us * 0.85;
+    *lat = 0.98 * (*lat) + 0.02 * est_alpha;
+    if (len >= 2u * NS_BLOCK && us > *lat + 0.5) {
+        double inst_bw = (double)len / (us - *lat);
+        if (inst_bw > 50.0 && inst_bw < 20000.0) *bw = 0.98 * (*bw) + 0.02 * inst_bw;
+    }
+    if (is_write) { s->dev_alpha_w = *lat; s->dev_beta_w = *bw; }
+    else          { s->dev_alpha_r = *lat; s->dev_beta_r = *bw; }
+}
+
 static void write_node(nstore *s, nid_t id) {
     ns_entry *x = &s->e[id];
     uint32_t nb = nblk_for(x->bytes);
@@ -256,7 +291,9 @@ static void write_node(nstore *s, nid_t id) {
     memcpy(b, &h, sizeof h);
     memcpy(b + sizeof h, x->buf, x->bytes);
     memset(b + sizeof h + x->bytes, 0, len - sizeof h - x->bytes);
+    double t0 = plat_now_ns();
     f_pwrite(s->f, b, len, x->cur_blk * NS_BLOCK);
+    record_io_sample(s, true, len, plat_now_ns() - t0);
     s->st.writes++;
     s->st.write_bytes += len;
     x->flags &= (uint8_t)~F_DIRTY;
@@ -267,7 +304,9 @@ static void read_node(nstore *s, nid_t id) {
     if (!x->cur_blk) die("read of node without extent");
     size_t len = (size_t)x->cur_nblk * NS_BLOCK;
     uint8_t *b = (uint8_t *)stage(s, len);
+    double t0 = plat_now_ns();
     f_pread(s->f, b, len, x->cur_blk * NS_BLOCK);
+    record_io_sample(s, false, len, plat_now_ns() - t0);
     node_hdr h; memcpy(&h, b, sizeof h);
     if (h.magic != NODE_MAGIC || h.id != id || h.bytes != x->bytes ||
         crc32(b + sizeof h, h.bytes) != h.crc) {
@@ -285,6 +324,10 @@ static void read_node(nstore *s, nid_t id) {
 static void evict_one(nstore *s, nid_t id) {
     ns_entry *x = &s->e[id];
     if (x->flags & F_DIRTY) { write_node(s, id); s->st.dirty_evictions++; }
+    if (s->evict_hook && x->buf) {
+        s->evict_hook(s->evict_hook_ctx, id, x->buf, x->bytes);
+        s->st.evict_hook_calls++;
+    }
     free(x->buf);
     x->buf = NULL;
     s->resident -= x->bytes;
@@ -432,7 +475,25 @@ bool ns_is_cached(const nstore *s, nid_t id) { return s->e[id].buf != NULL; }
 uint32_t ns_bytes(const nstore *s, nid_t id) { return s->e[id].bytes; }
 size_t ns_node_slots(const nstore *s) { return s->ne; }
 nid_t ns_sample_cached(const nstore *s, uint64_t r) { return s->nring ? s->ring[r % s->nring] : 0; }
+nid_t ns_sample_cached_ex(const nstore *s, uint64_t r, uint32_t *bytes_out, unsigned *ref_out) {
+    if (!s->nring) return 0;
+    nid_t id = s->ring[r % s->nring];
+    if (bytes_out) *bytes_out = s->e[id].bytes;
+    if (ref_out)   *ref_out   = ref_get(&s->e[id]);
+    return id;
+}
 size_t ns_cached_count(const nstore *s) { return s->nring; }
+void ns_set_clock_weight(nstore *s, nid_t id, unsigned weight) {
+    if (id && id < s->ne && s->e[id].buf) ref_set(&s->e[id], weight);
+}
+size_t ns_evict_id(nstore *s, nid_t id) {
+    if (!id || id >= s->ne) return 0;
+    ns_entry *x = &s->e[id];
+    if (!x->buf || (x->flags & F_HOT) || s->pinc[id]) return 0;
+    size_t freed = x->bytes;
+    evict_one(s, id);
+    return freed;
+}
 
 /* ---------------- checkpoint ---------------- */
 
@@ -505,6 +566,7 @@ nstore *ns_open(const char *path, size_t budget, bool create,
     s->f = f_open(path, create);
     if (!f_ok(s->f)) { free(s); return NULL; }
     s->budget = budget;
+    init_dev_model(s);
     s->ne = 1;                               /* id 0 = null */
     s->cap_e = 1024;
     s->e = (ns_entry *)calloc(s->cap_e, sizeof *s->e);
@@ -603,8 +665,74 @@ size_t ns_pinned_bytes(const nstore *s) { return s->pinned; }
 size_t ns_overhead_bytes(const nstore *s) { return s->ne * (sizeof(ns_entry) + sizeof(uint16_t)); }
 uint64_t ns_file_blocks(const nstore *s) { return s->end; }
 void ns_set_write_hook(nstore *s, ns_write_hook fn, void *ctx) { s->hook = fn; s->hook_ctx = ctx; }
+void ns_set_evict_hook(nstore *s, ns_evict_hook fn, void *ctx) { s->evict_hook = fn; s->evict_hook_ctx = ctx; }
 const ns_stats *ns_get_stats(const nstore *s) { return &s->st; }
-void ns_reset_stats(nstore *s) { memset(&s->st, 0, sizeof s->st); }
+void ns_reset_stats(nstore *s) {
+    double ar = s->st.ewma_read_lat_us, br = s->st.ewma_read_bw_b_per_us;
+    double aw = s->st.ewma_write_lat_us, bw = s->st.ewma_write_bw_b_per_us;
+    memset(&s->st, 0, sizeof s->st);
+    s->st.ewma_read_lat_us = ar; s->st.ewma_read_bw_b_per_us = br;
+    s->st.ewma_write_lat_us = aw; s->st.ewma_write_bw_b_per_us = bw;
+}
+
+void ns_set_device_model(nstore *s, double alpha_r_us, double beta_r_b_us,
+                         double alpha_w_us, double beta_w_b_us) {
+    s->dev_override = true;
+    s->dev_alpha_r = alpha_r_us; s->dev_beta_r = beta_r_b_us > 1.0 ? beta_r_b_us : 1.0;
+    s->dev_alpha_w = alpha_w_us; s->dev_beta_w = beta_w_b_us > 1.0 ? beta_w_b_us : 1.0;
+    s->st.ewma_read_lat_us = s->dev_alpha_r; s->st.ewma_read_bw_b_per_us = s->dev_beta_r;
+    s->st.ewma_write_lat_us = s->dev_alpha_w; s->st.ewma_write_bw_b_per_us = s->dev_beta_w;
+}
+
+void ns_get_device_model(const nstore *s, double *alpha_r_us, double *beta_r_b_us,
+                         double *alpha_w_us, double *beta_w_b_us) {
+    if (alpha_r_us) *alpha_r_us = s->dev_alpha_r;
+    if (beta_r_b_us) *beta_r_b_us = s->dev_beta_r;
+    if (alpha_w_us) *alpha_w_us = s->dev_alpha_w;
+    if (beta_w_b_us) *beta_w_b_us = s->dev_beta_w;
+}
+
+static int cmp_dbl(const void *a, const void *b) {
+    double x = *(const double *)a, y = *(const double *)b;
+    return x < y ? -1 : x > y;
+}
+
+void ns_calibrate_device(nstore *s) {
+    if (s->dev_override || count_only() || s->end < 16) return;
+    /* 2-size read probe (4 KB vs 32 KB) over existing blocks to fit L(S) = alpha + S/beta */
+    enum { K = 16 };
+    double t4[K], t32[K];
+    uint8_t *buf = (uint8_t *)a_alloc(8u * NS_BLOCK);
+    uint64_t max_blk = s->end > 10 ? s->end - 9 : 2;
+    for (int i = 0; i < K; i++) {
+        uint64_t blk = 2 + ((uint64_t)i * 7919ull) % (max_blk > 1 ? max_blk : 1);
+        double a = plat_now_ns();
+        f_pread(s->f, buf, NS_BLOCK, blk * NS_BLOCK);
+        t4[i] = (plat_now_ns() - a) * 1e-3;
+        a = plat_now_ns();
+        f_pread(s->f, buf, 8u * NS_BLOCK, blk * NS_BLOCK);
+        t32[i] = (plat_now_ns() - a) * 1e-3;
+    }
+    a_free(buf);
+    qsort(t4, K, sizeof(double), cmp_dbl);
+    qsort(t32, K, sizeof(double), cmp_dbl);
+    double med4 = t4[K / 2], med32 = t32[K / 2];
+    if (med4 > 1.0 && med32 > med4 + 0.5) {
+        double beta = (double)(7u * NS_BLOCK) / (med32 - med4);
+        double alpha = med4 - (double)NS_BLOCK / beta;
+        if (alpha < 1.0) alpha = med4 * 0.8;
+        if (beta < 50.0) beta = 50.0;
+        if (beta > 20000.0) beta = 20000.0;
+        s->dev_alpha_r = alpha;
+        s->dev_beta_r  = beta;
+        s->dev_alpha_w = alpha * 1.25;
+        s->dev_beta_w  = beta * 0.8;
+        s->st.ewma_read_lat_us = s->dev_alpha_r;
+        s->st.ewma_read_bw_b_per_us = s->dev_beta_r;
+        s->st.ewma_write_lat_us = s->dev_alpha_w;
+        s->st.ewma_write_bw_b_per_us = s->dev_beta_w;
+    }
+}
 
 void ns_drop_clean(nstore *s) {
     for (size_t i = 0; i < s->nring;) {

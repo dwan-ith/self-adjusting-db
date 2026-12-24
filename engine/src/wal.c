@@ -1,5 +1,6 @@
 /* wal.c — logical redo log. See wal.h. */
 #include "wal.h"
+#include "plat.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,7 +18,7 @@ struct wal {
     FILE *f;
     char *path;
     uint8_t *buf; size_t n, cap;
-    uint64_t lsn, commits, bytes;
+    uint64_t lsn, commits, bytes, appends, sync_ns;
 };
 
 static uint32_t tab[256];
@@ -68,14 +69,18 @@ uint64_t wal_append(wal *w, int op, uint64_t key, const void *payload, uint32_t 
     memcpy(r, &body, 4);
     memcpy(r + 4, &c, 4);
     w->n += need;
+    w->appends++;
     return lsn;
 }
 
 void wal_commit(wal *w) {
     if (!w->n) return;
+    double t0 = plat_now_ns();
     if (fwrite(w->buf, 1, w->n, w->f) != w->n) abort();
     fflush(w->f);
     fsync_file(w->f);
+    double dt = plat_now_ns() - t0;
+    if (dt > 0) w->sync_ns += (uint64_t)dt;
     w->bytes += w->n;
     w->n = 0;
     w->commits++;
@@ -130,3 +135,6 @@ void wal_truncate(wal *w) {
 uint64_t wal_lsn(const wal *w) { return w->lsn; }
 uint64_t wal_commits(const wal *w) { return w->commits; }
 uint64_t wal_bytes(const wal *w) { return w->bytes; }
+uint64_t wal_appends(const wal *w) { return w->appends; }
+uint64_t wal_sync_ns(const wal *w) { return w->sync_ns; }
+void     wal_reset_stats(wal *w) { w->commits = 0; w->bytes = 0; w->appends = 0; w->sync_ns = 0; }

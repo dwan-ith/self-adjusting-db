@@ -4,6 +4,7 @@
  */
 #include "zzt.h"
 #include "zz_fast.h"
+#include "wal.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -82,6 +83,10 @@ static inline uint32_t cms_inc(cms4 *c, uint64_t key) {
 
 struct zzt {
     dbt      *cold;
+    wal      *w;
+    bool      replaying;
+    int       sync_every;
+    int       unsynced;
     zzf_tree  hot;
     uint32_t  vs;
     size_t    total_budget;
@@ -110,6 +115,28 @@ static size_t next_pow2(size_t x) {
     return p;
 }
 
+static char *zzt_suffixed(const char *p, const char *suf) {
+    char *s = (char *)malloc(strlen(p) + strlen(suf) + 1);
+    if (!s) abort();
+    strcpy(s, p); strcat(s, suf);
+    return s;
+}
+
+static void zzt_logged(zzt *db, int op, uint64_t key, const void *val) {
+    if (!db->w || db->replaying) return;
+    wal_append(db->w, op, key, val, op == WAL_PUT ? db->vs : 0);
+    if (++db->unsynced >= db->sync_every) {
+        wal_commit(db->w);
+        db->unsynced = 0;
+    }
+}
+
+static void zzt_replay_apply(void *ctx, int op, uint64_t key, const void *p, uint32_t len) {
+    zzt *db = (zzt *)ctx;
+    if (op == WAL_PUT && len == db->vs) zzt_put(db, key, p);
+    else if (op == WAL_DEL) zzt_del(db, key);
+}
+
 zzt *zzt_open(const char *path, uint32_t vsize, size_t budget, double hot_share,
               bool use_wal, int sync_every, bool create, uint64_t seed) {
     zzt *db = (zzt *)calloc(1, sizeof *db);
@@ -117,10 +144,12 @@ zzt *zzt_open(const char *path, uint32_t vsize, size_t budget, double hot_share,
     db->vs = vsize;
     db->total_budget = budget;
     db->rng = seed ? seed : 0x5EED1234ull;
+    db->sync_every = sync_every < 1 ? 1 : sync_every;
 
-    /* Open cold dbt first with full budget, pin inner nodes, then measure exact
-     * pinned inner + overhead bytes so total DRAM NEVER exceeds budget! */
-    db->cold = dbt_open(path, vsize, budget, use_wal, sync_every, create);
+    /* Open cold dbt with use_wal=false: zzt owns the top-level logical WAL so
+     * hot-tier updates are logged identically to szx/cdb/dbt and writebacks
+     * never double-log. */
+    db->cold = dbt_open(path, vsize, budget, false, 1, create);
     dbt_pin_inner(db->cold, true);
     /* Force inner nodes into cache by doing 1 lookup or querying pinned bytes;
      * dbt_pin_inner pins all inner nodes synchronously inside dbt.c. */
@@ -164,6 +193,19 @@ zzt *zzt_open(const char *path, uint32_t vsize, size_t budget, double hot_share,
                      + db->sk_bytes;
     size_t cold_budget = (budget > hot_alloc + 65536) ? (budget - hot_alloc) : 65536;
     dbt_set_budget(db->cold, cold_budget);
+
+    if (use_wal) {
+        char *wp = zzt_suffixed(path, ".wal");
+        db->w = wal_open(wp, create);
+        free(wp);
+        if (!create && db->w) {
+            db->replaying = true;
+            wal_replay(db->w, 0, zzt_replay_apply, db);
+            db->replaying = false;
+        }
+    }
+    ns_reset_stats(dbt_store(db->cold));
+    zzt_reset_stats(db);
     return db;
 }
 
@@ -180,20 +222,34 @@ static void flush_dirty_hot(zzt *db) {
     }
 }
 
-void zzt_checkpoint(zzt *db) {
-    flush_dirty_hot(db);
-    dbt_checkpoint(db->cold);
+void zzt_commit(zzt *db) {
+    if (db->w) {
+        wal_commit(db->w);
+        db->unsynced = 0;
+    }
 }
 
-void zzt_close(zzt *db) {
+void zzt_checkpoint(zzt *db) {
+    zzt_commit(db);
     flush_dirty_hot(db);
-    dbt_close(db->cold);
+    dbt_checkpoint(db->cold);
+    if (db->w) wal_truncate(db->w);
+}
+
+void zzt_crash(zzt *db) {
+    dbt_crash(db->cold);
+    if (db->w) wal_close(db->w);
     zzf_destroy(&db->hot);
     cms_free(&db->sk);
     free(db->vals);
     free(db->dirty);
     free(db->free_slots);
     free(db);
+}
+
+void zzt_close(zzt *db) {
+    zzt_checkpoint(db);
+    zzt_crash(db);
 }
 
 /* Try to admit (key, val, is_dirty) into the 2-rank Zip-Zip DRAM tier. */
@@ -270,6 +326,8 @@ bool zzt_get(zzt *db, uint64_t key, void *out) {
 
 void zzt_put(zzt *db, uint64_t key, const void *val) {
     db->st.puts++;
+    /* Log BEFORE mutating hot or cold tier for strict WAL durability parity. */
+    zzt_logged(db, WAL_PUT, key, val);
     uint32_t freq = cms_inc(&db->sk, key);
     uint64_t slot_u64 = 0;
     if (zzf_find(&db->hot, key, &slot_u64)) {
@@ -280,9 +338,21 @@ void zzt_put(zzt *db, uint64_t key, const void *val) {
     }
     /* Write to cold dbt, and if hot enough, also cache clean copy in Zip-Zip tier */
     dbt_put(db->cold, key, val);
-    if (freq >= 2) {
+    if (!db->replaying && freq >= 2) {
         maybe_admit(db, key, val, false, freq);
     }
+}
+
+bool zzt_del(zzt *db, uint64_t key) {
+    db->st.dels++;
+    zzt_logged(db, WAL_DEL, key, NULL);
+    uint64_t slot_u64 = 0;
+    if (zzf_delete(&db->hot, key, &slot_u64)) {
+        uint32_t slot = (uint32_t)slot_u64;
+        db->dirty[slot] = 0;
+        db->free_slots[db->free_top++] = slot;
+    }
+    return dbt_del(db->cold, key);
 }
 
 typedef struct {
@@ -314,5 +384,7 @@ size_t zzt_dram_bytes(const zzt *db) {
 }
 
 nstore *zzt_store(zzt *db) { return dbt_store(db->cold); }
+uint64_t zzt_wal_bytes(const zzt *db) { return db->w ? wal_bytes(db->w) : 0; }
+uint64_t zzt_wal_commits(const zzt *db) { return db->w ? wal_commits(db->w) : 0; }
 const zzt_stats *zzt_get_stats(const zzt *db) { return &db->st; }
 void zzt_reset_stats(zzt *db) { memset(&db->st, 0, sizeof db->st); }

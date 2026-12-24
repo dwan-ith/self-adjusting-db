@@ -1,0 +1,9 @@
+[package]
+name = "bftree_harness"
+version = "0.1.0"
+edition = "2021"
+description = "Fair external baseline harness for Microsoft Bf-Tree replaying ADSE binary .wlb workloads"
+
+[dependencies]
+# Official Microsoft Bf-Tree crate (pin exact commit for ACM Artifact Reproducibility)
+bf-tree = { git = "https://github.com/microsoft/bf-tree.git", branch = "main" }

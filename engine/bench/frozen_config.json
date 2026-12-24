@@ -1,0 +1,38 @@
+{
+  "description": "Frozen experimental protocol & non-derived hyperparameters for ADSE Q1 evaluation. All constants below were fixed on the Calibration Set and held strictly frozen across the Held-Out Evaluation Set.",
+  "calibration_set": [
+    "phase:0.90:0.00:0.00:0.00 (scattered synthetic calibration)",
+    "phase:0.90:1.00:0.00:0.00 (clustered synthetic calibration)",
+    "twitter_cluster017 (real-trace calibration)"
+  ],
+  "held_out_evaluation_set": [
+    "ycsb-a", "ycsb-b", "ycsb-c", "ycsb-d", "ycsb-e", "ycsb-f",
+    "hotspot", "uniform", "multiphase",
+    "phase_grid_clustering_x_dram (sigma in {0, 0.25, 0.5, 0.75, 1.0} x budget in {1, 2, 5, 10, 20}%)",
+    "phase_grid_recsize_x_device (vsize in {32, 100, 256, 512, 1024} x dev in {cxl, nvme, sata, ebs})",
+    "twitter_cluster024 (native + scrambled)",
+    "twitter_cluster052 (native + scrambled)",
+    "meta_kv1 (native + scrambled)"
+  ],
+  "frozen_controller_constants": {
+    "morris_resolution_shift": 2,
+    "cms_rows": 4,
+    "admission_hysteresis_delta": 0.15,
+    "victim_replace_margin": 0.10,
+    "control_window_ops": 1024,
+    "price_samples_per_tier": 16,
+    "price_quantile": 0.25,
+    "primal_dual_pressure_target": 0.95,
+    "primal_dual_pressure_gain": 1.5,
+    "primal_dual_ewma_alpha": 0.20,
+    "min_noise_floor_counter": 6,
+    "evict_demote_ratio": 0.70,
+    "min_page_floor_bytes": 24576,
+    "default_sync_every": 64
+  },
+  "statistical_rigor": {
+    "min_independent_seeds": 5,
+    "confidence_level": 0.95,
+    "max_allowed_dram_overshoot_pct": 1.0
+  }
+}

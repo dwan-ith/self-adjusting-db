@@ -63,6 +63,7 @@ void    cbt_put(cbt *t, uint64_t key, const void *val, uint32_t len);
 bool    cbt_del(cbt *t, uint64_t key);
 size_t  cbt_scan(cbt *t, uint64_t lo, uint64_t hi, cbt_scan_fn fn, void *ctx);
 void    cbt_last_leaf(const cbt *t, nid_t *id, int *n);  /* leaf of the last get/put */
+bool    cbt_iter_leaf_buf(const cbt *t, const void *buf, cbt_scan_fn fn, void *ctx);
 
 void    cbt_set_budget(cbt *t, size_t budget);
 size_t  cbt_dram_bytes(const cbt *t);

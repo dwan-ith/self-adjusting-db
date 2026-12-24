@@ -115,6 +115,16 @@ static nid_t find_leaf(dbt *t, uint64_t key, void **leaf) {
 }
 void dbt_last_leaf(const dbt *t, nid_t *id, int *n) { *id = t->last_leaf; *n = t->last_n; }
 
+bool dbt_iter_leaf_buf(const dbt *t, const void *buf, dbt_scan_fn fn, void *ctx) {
+    void *x = (void *)buf;
+    if (!x || !BH(x)->leaf) return false;
+    int n = BH(x)->n;
+    for (int i = 0; i < n; i++) {
+        if (!fn(ctx, BK(x)[i], LV(t, x, i))) break;
+    }
+    return true;
+}
+
 bool dbt_get(dbt *t, uint64_t key, void *out) {
     void *x;
     find_leaf(t, key, &x);
@@ -130,12 +140,19 @@ static nid_t ins(dbt *t, nid_t id, uint64_t key, const void *val, uint64_t *sep,
     int n = BH(x)->n;
     if (BH(x)->leaf) {
         int i = lb(BK(x), n, key);
-        if (i < n && BK(x)[i] == key) { memcpy(LV(t, x, i), val, t->vs); ns_dirty(t->ns, id); *dup = true; return 0; }
+        if (i < n && BK(x)[i] == key) {
+            memcpy(LV(t, x, i), val, t->vs);
+            ns_dirty(t->ns, id);
+            t->last_leaf = id; t->last_n = n;
+            *dup = true;
+            return 0;
+        }
         ns_dirty(t->ns, id);
         if ((uint32_t)n < t->lcap) {
             memmove(BK(x) + i + 1, BK(x) + i, (size_t)(n - i) * 8);
             memmove(LV(t, x, i + 1), LV(t, x, i), (size_t)(n - i) * t->vs);
             BK(x)[i] = key; memcpy(LV(t, x, i), val, t->vs); BH(x)->n++;
+            t->last_leaf = id; t->last_n = BH(x)->n;
             return 0;
         }
         void *r; nid_t rid = bnew(t, true, &r);
@@ -151,6 +168,8 @@ static nid_t ins(dbt *t, nid_t id, uint64_t key, const void *val, uint64_t *sep,
         memmove(BK(tgt) + j + 1, BK(tgt) + j, (size_t)(m - j) * 8);
         memmove(LV(t, tgt, j + 1), LV(t, tgt, j), (size_t)(m - j) * t->vs);
         BK(tgt)[j] = key; memcpy(LV(t, tgt, j), val, t->vs); BH(tgt)->n++;
+        t->last_leaf = (i <= left) ? id : rid;
+        t->last_n = BH(tgt)->n;
         *sep = BK(r)[0];
         return rid;
     }
@@ -300,6 +319,7 @@ struct tt {
     size_t budget;
     uint64_t rng, migrations;
     int unsynced, sync_every;
+    nid_t *side; size_t nside;
 };
 
 static uint64_t tmix(uint64_t z) {
@@ -516,13 +536,12 @@ void tt_checkpoint(tt *t) {
     size_t per = (NODE_BYTES) / (8 + t->vs), nd = 0;
     for (size_t s = 0; s < t->used; s++) nd += t->dirty[s];
     nstore *ns = dbt_store(t->cold);
-    static nid_t *side; static size_t nside;
-    for (size_t i = 0; i < nside; i++) ns_free(ns, side[i]);
-    nside = (nd + per - 1) / per;
-    side = (nid_t *)realloc(side, (nside ? nside : 1) * sizeof *side);
+    for (size_t i = 0; i < t->nside; i++) ns_free(ns, t->side[i]);
+    t->nside = (nd + per - 1) / per;
+    t->side = (nid_t *)realloc(t->side, (t->nside ? t->nside : 1) * sizeof *t->side);
     size_t at = 0;
-    for (size_t i = 0; i < nside; i++) {
-        void *x; side[i] = ns_alloc(ns, NODE_BYTES, &x);
+    for (size_t i = 0; i < t->nside; i++) {
+        void *x; t->side[i] = ns_alloc(ns, NODE_BYTES, &x);
         size_t k = 0;
         while (at < t->used && k < per) {
             if (t->dirty[at]) { memcpy((uint8_t *)x + k * (8 + t->vs), &t->key[at], 8);
@@ -538,6 +557,7 @@ void tt_checkpoint(tt *t) {
 void tt_close(tt *t) {
     dbt_crash(t->cold);
     if (t->w) wal_close(t->w);
+    free(t->side);
     free(t->key); free(t->val); free(t->ref); free(t->dirty); free(t->hkey); free(t->hpos);
     free(t);
 }

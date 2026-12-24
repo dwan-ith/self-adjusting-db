@@ -93,8 +93,8 @@ static const char *sname[S_COUNT] = {
 };
 
 typedef struct {
-    double ns, visited, restruct;
-    double ns2, visited2, restruct2, writes2;
+    double ns, visited, restruct, promo, demo;
+    double ns2, visited2, restruct2, promo2, demo2, writes2;
 } result;
 
 static uint64_t sink;
@@ -129,8 +129,12 @@ static result run_one(int s, const uint64_t *keys_ins, size_t n,
         r.ns = (t2 - t0) / ops; r.ns2 = (t2 - t1) / (ops - half);
         r.visited = (double)t.st.visited / ops;
         r.visited2 = (double)(t.st.visited - s1.visited) / (ops - half);
-        r.restruct = (double)t.st.restructures / ops;
-        r.restruct2 = (double)(t.st.restructures - s1.restructures) / (ops - half);
+        r.promo = (double)t.st.restructures / ops;
+        r.demo  = (double)t.st.demotions / ops;
+        r.restruct = (double)(t.st.restructures + t.st.demotions) / ops;
+        r.promo2 = (double)(t.st.restructures - s1.restructures) / (ops - half);
+        r.demo2  = (double)(t.st.demotions - s1.demotions) / (ops - half);
+        r.restruct2 = r.promo2 + r.demo2;
         r.writes2 = (double)(t.st.counter_writes - s1.counter_writes) / (ops - half);
         zzf_destroy(&t);
     } else if (s == S_BZZ || s == S_BZZ_ORACLE || s == S_BZZ_LEARNED) {
@@ -240,8 +244,8 @@ int main(int argc, char **argv) {
 
     FILE *f = fopen(out, "w");
     if (!f) { perror(out); return 1; }
-    fprintf(f, "key_mode,workload,structure,seed,n,ops,ns_all,visited_all,restruct_all,"
-               "ns_steady,visited_steady,restruct_steady,writes_steady\n");
+    fprintf(f, "key_mode,workload,structure,seed,n,ops,ns_all,visited_all,restruct_all,promo_all,demo_all,"
+               "ns_steady,visited_steady,restruct_steady,promo_steady,demo_steady,writes_steady\n");
 
     double ns_vals[W_COUNT][S_COUNT][16];
     double vis_vals[W_COUNT][S_COUNT][16];
@@ -278,10 +282,10 @@ int main(int argc, char **argv) {
                 result r = run_one(s, ins_keys, n, trace_keys, ops,
                                    (s == S_ZZF_ORACLE || s == S_BZZ_ORACLE) ? ins_counts : NULL,
                                    (uint64_t)seed);
-                fprintf(f, "%s,%s,%s,%d,%zu,%zu,%.2f,%.3f,%.5f,%.2f,%.3f,%.5f,%.5f\n",
+                fprintf(f, "%s,%s,%s,%d,%zu,%zu,%.2f,%.3f,%.5f,%.5f,%.5f,%.2f,%.3f,%.5f,%.5f,%.5f,%.5f\n",
                         sparse_keys ? "sparse64" : "dense",
-                        wname[w], sname[s], seed, n, ops, r.ns, r.visited, r.restruct,
-                        r.ns2, r.visited2, r.restruct2, r.writes2);
+                        wname[w], sname[s], seed, n, ops, r.ns, r.visited, r.restruct, r.promo, r.demo,
+                        r.ns2, r.visited2, r.restruct2, r.promo2, r.demo2, r.writes2);
                 fflush(f);
                 if (seed <= 16) {
                     ns_vals[w][s][seed - 1] = r.ns2;

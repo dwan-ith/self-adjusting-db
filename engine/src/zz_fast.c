@@ -150,18 +150,46 @@ static void update_log_offset(zzf_tree *t) {
     t->log_offset = r > 0.0 ? (int)lround(log2(r)) : 0;
 }
 
+/* Draw an oblivious geometric skip count with exact mean (sample_mask + 1),
+ * preventing deterministic aliasing against periodic access patterns. */
+static inline uint32_t draw_sample_skip(zzf_tree *t) {
+    uint32_t mask = t->sample_mask;
+    if (mask == 0u) return 1u;
+    /* Power-of-two mask (2^k - 1): consume k-bit chunks until a chunk is 0. */
+    uint32_t period = mask + 1u;
+    if ((period & mask) == 0u) {
+        unsigned bits = 0;
+        for (uint32_t p = period; p > 1u; p >>= 1) bits++;
+        uint32_t skip = 1u;
+        for (;;) {
+            uint64_t r = splitmix64(&t->rng);
+            for (unsigned rem = 64u; rem >= bits; rem -= bits) {
+                if ((r & mask) == 0u) return skip;
+                skip++;
+                r >>= bits;
+            }
+        }
+    }
+    /* General fallback: exact geometric via -log(u) */
+    double u = (double)((splitmix64(&t->rng) >> 11) + 1ull) * (1.0 / 9007199254740993.0);
+    double p = 1.0 / (double)period;
+    uint32_t skip = 1u + (uint32_t)(log(u) / log(1.0 - p));
+    return skip ? skip : 1u;
+}
+
 void zzf_init(zzf_tree *t, zzf_mode_t mode, size_t reserve_n, uint64_t seed, double half_life) {
     memset(t, 0, sizeof *t);
     t->mode = mode;
     t->rng = seed ? seed : 0x5EEDu;
-    t->sample_mask = 7u;     /* sample 1 in 8 lookups before touching meta */
+    t->sample_mask = 7u;     /* sample 1 in 8 lookups (randomized geometric) before touching meta */
+    t->sample_countdown = draw_sample_skip(t);
     t->max_bias = 40;
     t->slack = 2;
     t->epoch_len = half_life < 1.0 ? 65536u : (uint64_t)half_life;
     t->epoch_left = t->epoch_len;
     t->used = 1;             /* slot 0 = NULL */
     t->decay_cursor = 1;
-    uint32_t cap = 1024u;
+    uint32_t cap = 256u;
     while (cap <= reserve_n + 2) cap *= 2u;
     t->cap = cap;
     t->pool = (zzf_node *)calloc(cap, sizeof(zzf_node));
@@ -267,8 +295,10 @@ bool zzf_find(zzf_tree *t, uint64_t key, uint64_t *out) {
             t->epoch_left = t->epoch_len;
             update_log_offset(t);
         }
-        /* Pre-sampling gate: 7/8 lookups exit here without touching meta! */
-        if ((t->st.lookups & t->sample_mask) == 0) {
+        /* Oblivious randomized geometric pre-sampling gate: ~7/8 lookups exit
+         * here without touching meta, immune to periodic workload aliasing. */
+        if (t->sample_mask == 0u || --t->sample_countdown == 0u) {
+            if (t->sample_mask != 0u) t->sample_countdown = draw_sample_skip(t);
             uint32_t m = t->pool[cur].meta;
             uint32_t c = lc_eff(t, m);
             uint64_t r = splitmix64(&t->rng);

@@ -179,8 +179,7 @@ void cdb_put(cdb *d, uint64_t key, const void *val, uint32_t len) {
         uint32_t f = sk_touch(d, key, true), i = *find(d, key);
         if (i) { slot *s = S(d, i - 1); memcpy(VAL(s), val, len); s->len = (uint16_t)len; s->dirty = 1; d->s.hits++; return; }
         t_put(d, key, val, len);
-        if (!d->replaying && f >= 2 && d->c) admit(d, key, val, len, f);      /* dbt_put does not report its leaf */
-        else if (!d->replaying && f >= 2) { uint8_t t[CBT_MAX_VAL]; dbt_get(d->b, key, t); admit(d, key, val, len, f); }
+        if (!d->replaying && f >= 2) admit(d, key, val, len, f);
     } else t_put(d, key, val, len);
 }
 bool cdb_del(cdb *d, uint64_t key) {

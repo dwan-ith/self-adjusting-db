@@ -909,3 +909,15 @@ void cbt_layout(cbt *t, uint64_t *lf, uint64_t *in, uint64_t *bl, double *fill) 
     *fill = (double)w / ((double)*bl * NS_BLOCK);
     ns_unfix_all(t->ns);
 }
+
+bool cbt_iter_leaf_buf(const cbt *t, const void *buf, cbt_scan_fn fn, void *ctx) {
+    (void)t;
+    void *x = (void *)buf;
+    if (!x || H(x)->level != 0) return false;
+    int n = H(x)->n;
+    for (int i = 0; i < n; i++) {
+        uint32_t len = (uint32_t)(OFF(x)[i + 1] - OFF(x)[i]);
+        if (!fn(ctx, K(x)[i], VALS(x) + OFF(x)[i], len)) break;
+    }
+    return true;
+}
