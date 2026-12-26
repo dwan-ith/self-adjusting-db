@@ -568,10 +568,11 @@ bool bz_find(bz_tree *t, uint64_t key, uint64_t *out) {
     }
     t->st.visited += v;
     if (!x) {
-        if (t->mode == BZ_LEARNED_LOG) goto tick;
+        if (t->mode == BZ_LEARNED_LOG && !t->freeze_learning) goto tick;
         return false;
     }
     if (out) *out = VALS(x)[i];
+    if (t->freeze_learning) return true;
     if (t->mode == BZ_LEARNED_LOG && t->nexp) ms_observe(t, key);   /* score half-lives */
     if (t->mode == BZ_LEARNED_LOG && t->sk && !META(x)[i].hot) {
         /* cold key: count in the DRAM sketch; the record is not written
@@ -613,7 +614,7 @@ bool bz_find(bz_tree *t, uint64_t key, uint64_t *out) {
                 if (nb > m->bias || nh != m->hot) {
                     uint8_t old_level = level_of(t, m);
                     uint8_t new_level = level_for(t, m->geo, nb, nh);
-                    if (new_level == old_level) {
+                    if (new_level == old_level || t->no_restruct) {
                         hist_move(t, m->bias, nb);        /* same block: no restructure */
                         t->hot_count += (size_t)nh - (size_t)m->hot;
                         m->bias = nb;
@@ -635,7 +636,10 @@ tick:
         }
         uint64_t period = t->sweep_period ? t->sweep_period
                         : (t->size > t->sweep_min ? t->size : t->sweep_min);
-        if (++t->ops_since_sweep >= period) bz_sweep(t);
+        if (++t->ops_since_sweep >= period) {
+            if (!t->no_restruct) bz_sweep(t);
+            else t->ops_since_sweep = 0;
+        }
     }
     return x != NULL;
 }

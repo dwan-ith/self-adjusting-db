@@ -93,8 +93,8 @@ static const char *sname[S_COUNT] = {
 };
 
 typedef struct {
-    double ns, visited, restruct, promo, demo;
-    double ns2, visited2, restruct2, promo2, demo2, writes2;
+    double ns, visited, restruct, demot, total_rst;
+    double ns2, visited2, restruct2, demot2, total_rst2, writes2;
 } result;
 
 static uint64_t sink;
@@ -115,7 +115,7 @@ static result run_one(int s, const uint64_t *keys_ins, size_t n,
         zzf_init(&t, mode, n, seed, (double)n);
         for (size_t i = 0; i < n; i++) {
             double w = (s == S_ZZF_ORACLE && counts)
-                       ? (double)counts[i] * (double)n / (double)ops : 1.0;
+                       ? (double)counts[i] * (double)n / (double)(ops - half) : 1.0;
             zzf_insert(&t, keys_ins[i], keys_ins[i], w);
         }
         memset(&t.st, 0, sizeof t.st);
@@ -129,22 +129,21 @@ static result run_one(int s, const uint64_t *keys_ins, size_t n,
         r.ns = (t2 - t0) / ops; r.ns2 = (t2 - t1) / (ops - half);
         r.visited = (double)t.st.visited / ops;
         r.visited2 = (double)(t.st.visited - s1.visited) / (ops - half);
-        r.promo = (double)t.st.restructures / ops;
-        r.demo  = (double)t.st.demotions / ops;
-        r.restruct = (double)(t.st.restructures + t.st.demotions) / ops;
-        r.promo2 = (double)(t.st.restructures - s1.restructures) / (ops - half);
-        r.demo2  = (double)(t.st.demotions - s1.demotions) / (ops - half);
-        r.restruct2 = r.promo2 + r.demo2;
+        r.restruct = (double)t.st.restructures / ops;
+        r.demot = (double)t.st.demotions / ops;
+        r.total_rst = (double)(t.st.restructures + t.st.demotions) / ops;
+        r.restruct2 = (double)(t.st.restructures - s1.restructures) / (ops - half);
+        r.demot2 = (double)(t.st.demotions - s1.demotions) / (ops - half);
+        r.total_rst2 = r.restruct2 + r.demot2;
         r.writes2 = (double)(t.st.counter_writes - s1.counter_writes) / (ops - half);
         zzf_destroy(&t);
     } else if (s == S_BZZ || s == S_BZZ_ORACLE || s == S_BZZ_LEARNED) {
         bz_tree t;
         bz_init(&t, s == S_BZZ_LEARNED ? BZ_LEARNED_LOG : BZ_STATIC, 5, seed, (double)n);
-        /* Avoid stop-the-world sweep landing inside steady-state window at n=1M */
-        if (s == S_BZZ_LEARNED) t.sweep_period = (uint64_t)n * 2;
+        /* Honest default sweep_period = n (sweeps run in both warmup and steady-state) */
         for (size_t i = 0; i < n; i++) {
             double w = (s == S_BZZ_ORACLE && counts)
-                       ? (double)counts[i] * (double)n / (double)ops : 1.0;
+                       ? (double)counts[i] * (double)n / (double)(ops - half) : 1.0;
             bz_insert(&t, keys_ins[i], keys_ins[i], w);
         }
         memset(&t.st, 0, sizeof t.st);
@@ -158,8 +157,12 @@ static result run_one(int s, const uint64_t *keys_ins, size_t n,
         r.ns = (t2 - t0) / ops; r.ns2 = (t2 - t1) / (ops - half);
         r.visited = (double)t.st.visited / ops;
         r.visited2 = (double)(t.st.visited - s1.visited) / (ops - half);
-        r.restruct = (double)t.st.restructures / ops;
-        r.restruct2 = (double)(t.st.restructures - s1.restructures) / (ops - half);
+        r.restruct = (double)t.st.level_changes_up / ops;
+        r.demot = (double)t.st.level_changes_down / ops;
+        r.total_rst = (double)(t.st.level_changes_up + t.st.level_changes_down) / ops;
+        r.restruct2 = (double)(t.st.level_changes_up - s1.level_changes_up) / (ops - half);
+        r.demot2 = (double)(t.st.level_changes_down - s1.level_changes_down) / (ops - half);
+        r.total_rst2 = r.restruct2 + r.demot2;
         r.writes2 = (double)(t.st.counter_writes - s1.counter_writes) / (ops - half);
         bz_destroy(&t);
     } else if (s == S_BTREE) {
@@ -205,6 +208,8 @@ static result run_one(int s, const uint64_t *keys_ins, size_t n,
         r.visited2 = (double)(t.visited - v1) / (ops - half);
         r.restruct = (double)t.restructures / ops;
         r.restruct2 = (double)(t.restructures - r1) / (ops - half);
+        r.total_rst = r.restruct;
+        r.total_rst2 = r.restruct2;
         r.writes2 = r.restruct2;
         sp_destroy(&t);
     }
@@ -244,12 +249,13 @@ int main(int argc, char **argv) {
 
     FILE *f = fopen(out, "w");
     if (!f) { perror(out); return 1; }
-    fprintf(f, "key_mode,workload,structure,seed,n,ops,ns_all,visited_all,restruct_all,promo_all,demo_all,"
-               "ns_steady,visited_steady,restruct_steady,promo_steady,demo_steady,writes_steady\n");
+    fprintf(f, "key_mode,workload,structure,seed,n,ops,ns_all,visited_all,promos_all,demotions_all,total_restruct_all,"
+               "ns_steady,visited_steady,promos_steady,demotions_steady,total_restruct_steady,writes_steady\n");
 
     double ns_vals[W_COUNT][S_COUNT][16];
     double vis_vals[W_COUNT][S_COUNT][16];
     double rst_vals[W_COUNT][S_COUNT][16];
+    double dem_vals[W_COUNT][S_COUNT][16];
     double wrt_vals[W_COUNT][S_COUNT][16];
 
     printf("Track A Exp 1 & 2 (%s keys): n = 2^%d = %zu keys, ops = %zu (steady = %zu), seeds = %d\n",
@@ -262,7 +268,8 @@ int main(int argc, char **argv) {
             shuffle(perm, n);
             gen_trace(w, trace, ops, perm, n);
             memset(counts, 0, n * sizeof *counts);
-            for (size_t k = 0; k < ops; k++) counts[trace[k]]++;
+            /* Static offline oracle frequencies over the measured steady-state window */
+            for (size_t k = ops / 2; k < ops; k++) counts[trace[k]]++;
             for (size_t i = 0; i < n; i++) ins[i] = i;
             shuffle(ins, n);
 
@@ -284,13 +291,15 @@ int main(int argc, char **argv) {
                                    (uint64_t)seed);
                 fprintf(f, "%s,%s,%s,%d,%zu,%zu,%.2f,%.3f,%.5f,%.5f,%.5f,%.2f,%.3f,%.5f,%.5f,%.5f,%.5f\n",
                         sparse_keys ? "sparse64" : "dense",
-                        wname[w], sname[s], seed, n, ops, r.ns, r.visited, r.restruct, r.promo, r.demo,
-                        r.ns2, r.visited2, r.restruct2, r.promo2, r.demo2, r.writes2);
+                        wname[w], sname[s], seed, n, ops, r.ns, r.visited,
+                        r.restruct, r.demot, r.total_rst,
+                        r.ns2, r.visited2, r.restruct2, r.demot2, r.total_rst2, r.writes2);
                 fflush(f);
                 if (seed <= 16) {
                     ns_vals[w][s][seed - 1] = r.ns2;
                     vis_vals[w][s][seed - 1] = r.visited2;
                     rst_vals[w][s][seed - 1] = r.restruct2;
+                    dem_vals[w][s][seed - 1] = r.demot2;
                     wrt_vals[w][s][seed - 1] = r.writes2;
                 }
             }
@@ -299,25 +308,27 @@ int main(int argc, char **argv) {
 
         double tc = t_crit_95(seeds - 1);
         printf("\n[%s] steady-state mean +/- 95%% CI over %d seeds\n", wname[w], seeds);
-        printf("  %-14s %15s %10s %11s %10s\n",
-               "structure", "ns/lookup", "visited", "restruct%", "writes%");
+        printf("  %-14s %15s %10s %10s %10s %10s %10s\n",
+               "structure", "ns/lookup", "visited", "promos%", "demots%", "tot_rst%", "writes%");
         for (int s = 0; s < S_COUNT; s++) {
-            double m_ns = 0, m_vis = 0, m_rst = 0, m_wrt = 0;
+            double m_ns = 0, m_vis = 0, m_rst = 0, m_dem = 0, m_wrt = 0;
             for (int i = 0; i < seeds; i++) {
                 m_ns += ns_vals[w][s][i];
                 m_vis += vis_vals[w][s][i];
                 m_rst += rst_vals[w][s][i];
+                m_dem += dem_vals[w][s][i];
                 m_wrt += wrt_vals[w][s][i];
             }
-            m_ns /= seeds; m_vis /= seeds; m_rst /= seeds; m_wrt /= seeds;
+            m_ns /= seeds; m_vis /= seeds; m_rst /= seeds; m_dem /= seeds; m_wrt /= seeds;
             double var = 0;
             for (int i = 0; i < seeds; i++) {
                 double d = ns_vals[w][s][i] - m_ns;
                 var += d * d;
             }
             double ci = (seeds > 1) ? tc * sqrt(var / (seeds - 1)) / sqrt((double)seeds) : 0.0;
-            printf("  %-14s %7.1f +/- %4.1f %10.2f %10.3f%% %9.3f%%\n",
-                   sname[s], m_ns, ci, m_vis, 100.0 * m_rst, 100.0 * m_wrt);
+            printf("  %-14s %7.1f +/- %4.1f %10.2f %9.3f%% %9.3f%% %9.3f%% %9.3f%%\n",
+                   sname[s], m_ns, ci, m_vis, 100.0 * m_rst, 100.0 * m_dem,
+                   100.0 * (m_rst + m_dem), 100.0 * m_wrt);
         }
         fflush(stdout);
     }

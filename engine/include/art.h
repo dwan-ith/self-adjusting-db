@@ -23,6 +23,7 @@ void      art_init(art_tree *t);
 void      art_destroy(art_tree *t);
 bool      art_insert(art_tree *t, uint64_t key, uint64_t val);
 uint64_t *art_find(art_tree *t, uint64_t key);
+uint64_t *art_find_ptr_ro(const art_tree *t, uint64_t key);
 bool      art_find_ro(const art_tree *t, uint64_t key, uint64_t *out);
 
 #endif /* ART_H */

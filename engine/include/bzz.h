@@ -118,6 +118,8 @@ typedef struct {
     uint64_t sweep_period;  /* lookups between sweeps; 0 = max(size, sweep_min) */
     uint16_t epoch;
     int      log_offset;
+    bool     freeze_learning; /* ablation: pure read-only traversal in bz_find */
+    bool     no_restruct;     /* ablation: count/write meta, skip rerank       */
     bz_stats st;
 } bz_tree;
 

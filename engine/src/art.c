@@ -326,6 +326,27 @@ uint64_t *art_find(art_tree *t, uint64_t key) {
     return NULL;
 }
 
+uint64_t *art_find_ptr_ro(const art_tree *t, uint64_t key) {
+    uint8_t kb[8];
+    key_to_bytes(key, kb);
+    art_node *n = t->root;
+    int depth = 0;
+    while (n) {
+        if (IS_LEAF(n)) {
+            art_leaf *l = LEAF_PTR(n);
+            return l->key == key ? &l->val : NULL;
+        }
+        if (n->prefix_len) {
+            if (check_prefix(n, kb, depth) != n->prefix_len) return NULL;
+            depth += n->prefix_len;
+        }
+        art_node **child = find_child(n, kb[depth]);
+        n = child ? *child : NULL;
+        depth++;
+    }
+    return NULL;
+}
+
 bool art_find_ro(const art_tree *t, uint64_t key, uint64_t *out) {
     uint8_t kb[8];
     key_to_bytes(key, kb);

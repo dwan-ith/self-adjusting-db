@@ -41,9 +41,10 @@ typedef struct {
 typedef struct {
     uint64_t lookups;
     uint64_t visited;
-    uint64_t restructures;
+    uint64_t samples;        /* number of sampled learning events */
+    uint64_t restructures;   /* promotions (bias/rank increased) */
     uint64_t counter_writes;
-    uint64_t demotions;
+    uint64_t demotions;      /* demotions (bias/rank decreased) */
 } zzf_stats;
 
 typedef struct {
@@ -55,8 +56,15 @@ typedef struct {
     uint32_t   size;
     zzf_mode_t mode;
     uint64_t   rng;
-    uint32_t   sample_mask;      /* mean skip = sample_mask + 1 (0 = always) */
-    uint32_t   sample_countdown; /* oblivious geometric skip countdown */
+    uint64_t   sample_rng;    /* dedicated RNG for geometric skip sampling */
+    uint64_t   skip_bits;     /* buffered random bits for Geom(2^-sample_shift) */
+    int        skip_bits_left;
+    uint32_t   skip_left;     /* lookups until next sample (Geom(p), unbiased) */
+    uint32_t   sample_mask;   /* (1u << sample_shift) - 1u (kept for inspection) */
+    uint8_t    sample_shift;  /* sample probability p = 2^-sample_shift (default 3) */
+    uint8_t    decay_steps;   /* arena slots inspected per sample (default 2) */
+    bool       freeze_learning; /* if true, zzf_find skips counter/rank updates */
+    bool       no_restruct;     /* ablation: update counters/meta, skip rerank */
     uint64_t   epoch_len;
     uint64_t   epoch_left;
     uint32_t   epoch;
@@ -64,15 +72,25 @@ typedef struct {
     uint32_t   decay_cursor;  /* incremental O(1) decay cursor in arena */
     uint8_t    max_bias;
     uint8_t    slack;
+    /* Optional hooks invoked strictly around pointer mutations in rerank()
+     * so concurrent seqlock readers only retry on real restructures, never
+     * on counter-only samples or decay scans. */
+    void     (*on_mutate_begin)(void *ctx);
+    void     (*on_mutate_end)(void *ctx);
+    void      *mutate_ctx;
     zzf_stats  st;
 } zzf_tree;
 
 void      zzf_init(zzf_tree *t, zzf_mode_t mode, size_t reserve_n, uint64_t seed, double half_life);
+void      zzf_set_config(zzf_tree *t, uint8_t sample_shift, uint8_t decay_steps, uint8_t slack);
 void      zzf_destroy(zzf_tree *t);
 bool      zzf_insert(zzf_tree *t, uint64_t key, uint64_t val, double weight);
 bool      zzf_delete(zzf_tree *t, uint64_t key, uint64_t *out_val);
 bool      zzf_find(zzf_tree *t, uint64_t key, uint64_t *out);
 bool      zzf_find_ro(const zzf_tree *t, uint64_t key, uint64_t *out);
+/* Record one already-sampled access (avoids double-sampling in concurrent wrappers).
+ * Advances the decay clock by elapsed_ops lookups. Not thread-safe; caller holds writer lock. */
+void      zzf_observe_sampled(zzf_tree *t, uint64_t key, uint64_t elapsed_ops);
 bool      zzf_validate(const zzf_tree *t);
 
 #endif /* ZZ_FAST_H */

@@ -144,8 +144,47 @@ static void test_art(void) {
     free(keys);
 }
 
+static void test_zzf_unbiased_sampling_and_api(void) {
+    const int N = 4096, HOT = N / 2, OPS = 8 * N;
+    int detected = 0;
+    for (int pos = 0; pos < 8; pos++) {
+        zzf_tree t;
+        zzf_init(&t, ZZF_LEARNED, N, 100 + (uint64_t)pos, (double)N);
+        for (int k = 0; k < N; k++) assert(zzf_insert(&t, (uint64_t)k, (uint64_t)k, 1.0));
+        int cold = 0;
+        for (int i = 0; i < OPS; i++) {
+            int key = HOT;
+            if (i % 8 != pos) { key = cold++ % (N - 1); if (key >= HOT) key++; }
+            uint64_t v = 0;
+            assert(zzf_find(&t, (uint64_t)key, &v) && v == (uint64_t)key);
+        }
+        assert(zzf_validate(&t));
+        assert(t.st.samples > 0);
+        if (t.st.restructures > 0) detected++;
+        zzf_destroy(&t);
+    }
+    assert(detected == 8); /* must detect periodic hot key in ALL 8 phases */
+
+    /* Verify zzf_set_config + zzf_observe_sampled + freeze_learning */
+    zzf_tree t;
+    zzf_init(&t, ZZF_LEARNED, N, 7, (double)N);
+    zzf_set_config(&t, 6, 16, 2);
+    for (int k = 0; k < N; k++) assert(zzf_insert(&t, (uint64_t)k, (uint64_t)k, 1.0));
+    for (int i = 0; i < 2000; i++) zzf_observe_sampled(&t, (uint64_t)(i % 4), 64);
+    assert(zzf_validate(&t));
+    assert(t.st.samples == 2000);
+    assert(t.st.lookups == 2000 * 64);
+    t.freeze_learning = true;
+    uint64_t s0 = t.st.samples, r0 = t.st.restructures, out = 0;
+    for (int i = 0; i < 1000; i++) assert(zzf_find(&t, (uint64_t)(i % N), &out));
+    assert(t.st.samples == s0 && t.st.restructures == r0);
+    zzf_destroy(&t);
+    printf("[PASS] ZZF unbiased geometric sampling (8/8 phases detected) & observe_sampled/freeze\n");
+}
+
 int main(void) {
     test_zz_fast();
+    test_zzf_unbiased_sampling_and_api();
     test_art();
     printf("ALL ZZ_FAST & ART TESTS PASSED\n");
     return 0;
