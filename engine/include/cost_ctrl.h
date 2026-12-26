@@ -57,6 +57,7 @@ void       cc_refresh_budget(cost_ctrl *cc);
 
 /* Diagnostics & validation */
 size_t     cc_dram_bytes(const cost_ctrl *cc);
+void       cc_print_sim(const cost_ctrl *cc);
 bool       cc_validate(const cost_ctrl *cc);
 
 #endif /* COST_CTRL_H */

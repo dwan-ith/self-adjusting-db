@@ -5,6 +5,8 @@
 **Generated:** 2026-12-24  
 **Scope:** End-to-end empirical results for Paper 1 (70% adaptive storage engine + predictive physical-I/O cost model, 20% decisive 7-way `HotIndex` milestone evaluating Augmented Adaptive Zip-Zip Trees, 10% history-independent canonical persistent backing via `DT_CANON` / `cbt.c`).
 
+> **Note (2026-12-26):** the `adse_cost` numbers below are superseded. That model's decisions depended on live disk timings, so runs do not repeat exactly, and it lost to simpler rules at 1M records. See `reports/Paper1_split_controller_results.md`.
+
 ---
 
 ## 1. Executive Summary & Headline Findings

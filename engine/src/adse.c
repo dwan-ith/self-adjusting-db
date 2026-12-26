@@ -79,7 +79,12 @@ adse *adse_open(const char *path, const adse_config *cfg, bool create) {
     size_t est_recs = db->cfg.budget / (size_t)(sizeof(hot_hdr) + db->cfg.vsize + 32u);
     if (est_recs < 64) est_recs = 64;
     db->hi = hot_index_create(db->cfg.hot_index, db->cfg.vsize, est_recs, db->cfg.seed);
-    db->fe = fe_create(est_recs, db->cfg.half_life, db->cfg.policy == POL_COST_MODEL_ADAPT, db->cfg.seed);
+    /* Page table, pinned inner nodes and headers take about half the budget, so at most
+     * est_recs / 2 records are ever cached: size the sketch for those. The Lagrangian
+     * policies keep their original decay horizon. */
+    bool lagr = db->cfg.policy == POL_COST_MODEL || db->cfg.policy == POL_COST_MODEL_ADAPT;
+    double hl = db->cfg.half_life >= 1024.0 ? db->cfg.half_life : (double)est_recs * (lagr ? 8.0 : 4.0);
+    db->fe = fe_create(est_recs / 2, hl, db->cfg.policy == POL_COST_MODEL_ADAPT, db->cfg.seed);
     db->cc = cc_create(&db->cfg, db->dt, db->hi, db->fe, &db->st);
 
     if (db->cfg.use_wal) {
@@ -336,6 +341,8 @@ void adse_root_digest(adse *db, uint8_t out[32]) {
     dt_root_digest(db->dt, out);
 }
 
+void adse_print_sim(const adse *db) { cc_print_sim(db->cc); }
+
 const char *adse_policy_name(adse_policy p) {
     switch (p) {
     case POL_PAGE_ONLY:        return "page_only";
@@ -343,6 +350,8 @@ const char *adse_policy_name(adse_policy p) {
     case POL_FIXED_50_50:      return "fixed_50_50";
     case POL_DENSITY_KAPPA:    return "density_kappa";
     case POL_COST_MODEL:       return "cost_model";
+    case POL_GHOST:            return "ghost";
+    case POL_MINISIM:          return "minisim";
     case POL_COST_MODEL_ADAPT: return "cost_adapt";
     default:                   return "unknown";
     }

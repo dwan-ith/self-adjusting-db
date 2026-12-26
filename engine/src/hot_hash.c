@@ -287,6 +287,32 @@ static void hh_shrink(hot_index *hi) {
     }
 }
 
+void hot_hash_compact(hot_index *hi, void (*moved)(void *, uint32_t, hot_handle), void *ctx) {
+    if (hi->kind != HOT_HASH) return;
+    hh_impl *m = (hh_impl *)hi->impl;
+    while (m->nchunks > 1 && m->nfre >= 2u * HH_CHUNK) {
+        uint32_t base = (m->nchunks - 1u) * HH_CHUNK, w = 0;
+        for (uint32_t i = 0; i < m->nfre; i++)
+            if (m->fre[i] <= base) m->fre[w++] = m->fre[i];
+        m->nfre = w;                     /* >= HH_CHUNK slots remain below the last chunk */
+        for (uint32_t s = base + 1u; s <= base + HH_CHUNK; s++) {
+            hot_hdr *o = slot_hdr(m, s);
+            if (!o->in_use) continue;
+            hot_handle h = m->fre[--m->nfre];
+            *hh_probe(m, o->key) = h;    /* probe while the old slot still holds the key */
+            memcpy(slot_hdr(m, h), o, m->stride);
+            m->chunk_used[(h - 1u) / HH_CHUNK]++;
+            if (o->leaf_next) slot_hdr(m, o->leaf_next)->leaf_prev = h;
+            if (o->leaf_prev) slot_hdr(m, o->leaf_prev)->leaf_next = h;
+            else moved(ctx, o->owner_leaf, h);
+        }
+        m->nchunks--;
+        free(m->chunks[m->nchunks]);
+        m->chunks[m->nchunks] = NULL;
+        m->dram -= (size_t)HH_CHUNK * m->stride;
+    }
+}
+
 static size_t hh_count(const hot_index *hi) { return ((const hh_impl *)hi->impl)->used; }
 static size_t hh_dram(const hot_index *hi)  { return ((const hh_impl *)hi->impl)->dram; }
 static size_t hh_bpr(const hot_index *hi) {

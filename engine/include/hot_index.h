@@ -130,4 +130,10 @@ static inline bool   hi_is_ordered(const hot_index *hi)   { return hi->vt->order
 static inline bool   hi_validate(const hot_index *hi)     { return hi->vt->validate(hi); }
 static inline void   hi_destroy(hot_index *hi)            { if (hi) { hi->vt->destroy(hi); free(hi); } }
 
+/* HOT_HASH only: relocate records out of the last chunks while the slab has at least
+ * two chunks of free slots, then release those chunks. moved() is called when the
+ * head of a per-leaf list changes handle; the other list links are fixed here. */
+void hot_hash_compact(hot_index *hi, void (*moved)(void *ctx, uint32_t leaf, hot_handle now),
+                      void *ctx);
+
 #endif /* HOT_INDEX_H */

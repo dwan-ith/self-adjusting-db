@@ -13,7 +13,7 @@ echo "=== Building ADSE C11 Engine Suite (Release -O3) ==="
 CF="-std=c11 -D_GNU_SOURCE -O3 -march=native -Wall -Wextra -Iinclude"
 ADSE="src/nstore.c src/wal.c src/dbt.c src/sha256.c src/cbt.c src/szx.c src/zz_fast.c \
       src/disk_tree.c src/hot_hash.c src/hot_perleaf.c src/hot_btree.c src/hot_treap.c \
-      src/hot_zz.c src/hot_zz_aug.c src/hot_index.c src/freq_est.c src/cost_ctrl.c src/adse.c"
+      src/hot_zz.c src/hot_zz_aug.c src/hot_index.c src/freq_est.c src/cost_ctrl.c src/minisim.c src/ghost.c src/adse.c"
 
 gcc $CF $ADSE src/zzt.c bench/bench_adse.c -lm -o build/bench_adse
 gcc $CF $ADSE bench/bench_hotindex.c -lm -o build/bench_hotindex

@@ -33,6 +33,7 @@ struct freq_est {
     uint64_t   incr_thr[256];          /* Morris increment thresholds */
     double     count_lut[256];         /* 2^(c/4) - 1 unbiased expectation LUT */
     uint64_t   rng;
+    bool       exact;                  /* key counters: exact 0..15 instead of Morris */
     /* optional online adaptive decay selector (miniature simulation + Hedge) */
     bool       adapt_decay;
     ms_expert *exp;
@@ -133,10 +134,23 @@ static bool dk_check_set(freq_est *fe, uint64_t key) {
     return seen;
 }
 
+/* Cell access: whole bytes for Morris counters, nibbles for exact ones. */
+static inline unsigned sk_get(const freq_est *fe, size_t i) {
+    return fe->exact ? (fe->sk[i >> 1] >> ((i & 1u) * 4u)) & 15u : fe->sk[i];
+}
+static inline void sk_set(freq_est *fe, size_t i, unsigned v) {
+    if (!fe->exact) { fe->sk[i] = (uint8_t)v; return; }
+    unsigned sh = (unsigned)(i & 1u) * 4u;
+    fe->sk[i >> 1] = (uint8_t)((fe->sk[i >> 1] & ~(15u << sh)) | (v << sh));
+}
+static inline size_t sk_bytes(const freq_est *fe) {
+    return FE_SK_ROWS * fe->skw / (fe->exact ? 2u : 1u);
+}
+
 uint8_t fe_est_cold(const freq_est *fe, uint64_t key) {
     unsigned m = 255;
     for (unsigned r = 0; r < FE_SK_ROWS; r++) {
-        unsigned v = fe->sk[sk_cell(fe, key, r)];
+        unsigned v = sk_get(fe, sk_cell(fe, key, r));
         if (v < m) m = v;
     }
     return (uint8_t)m;
@@ -144,8 +158,8 @@ uint8_t fe_est_cold(const freq_est *fe, uint64_t key) {
 
 void fe_raise_cold(freq_est *fe, uint64_t key, uint8_t c) {
     for (unsigned r = 0; r < FE_SK_ROWS; r++) {
-        uint8_t *p = &fe->sk[sk_cell(fe, key, r)];
-        if (*p < c) *p = c;
+        size_t i = sk_cell(fe, key, r);
+        if (sk_get(fe, i) < c) sk_set(fe, i, c);
     }
 }
 
@@ -154,7 +168,7 @@ uint8_t fe_touch_cold(freq_est *fe, uint64_t key, bool *passed_doorkeeper) {
     if (passed_doorkeeper) *passed_doorkeeper = seen;
     if (!seen) return 0;
     uint8_t c = fe_est_cold(fe, key);
-    if (c < 255 && fe_rnd(fe) < fe->incr_thr[c]) {
+    if (fe->exact ? c < 15 : (c < 255 && fe_rnd(fe) < fe->incr_thr[c])) {
         c++;
         fe_raise_cold(fe, key, c);
     }
@@ -162,13 +176,17 @@ uint8_t fe_touch_cold(freq_est *fe, uint64_t key, bool *passed_doorkeeper) {
 }
 
 uint8_t fe_eff(const freq_est *fe, uint8_t lc, uint16_t ep) {
+    if (fe->exact) {
+        uint32_t age = (uint16_t)(fe->epoch - ep);
+        return age > 7 ? 0 : (uint8_t)(lc >> age);
+    }
     uint32_t dec = (uint32_t)(uint16_t)(fe->epoch - ep) << FE_RES_SH;
     return dec >= lc ? 0 : (uint8_t)(lc - dec);
 }
 
 uint8_t fe_touch_hot(freq_est *fe, uint8_t *lc, uint16_t *ep) {
     uint8_t c = fe_eff(fe, *lc, *ep);
-    if (c < 255 && fe_rnd(fe) < fe->incr_thr[c]) {
+    if (fe->exact ? c < 15 : (c < 255 && fe_rnd(fe) < fe->incr_thr[c])) {
         c++;
         *lc = c;
         *ep = fe->epoch;
@@ -181,8 +199,8 @@ uint8_t fe_touch_hot(freq_est *fe, uint8_t *lc, uint16_t *ep) {
 
 leaf_meta *fe_leaf(freq_est *fe, nid_t leaf_id) {
     if (leaf_id >= fe->lm_n) {
-        size_t nn = fe->lm_n ? fe->lm_n : 1024;
-        while (nn <= leaf_id) nn *= 2;
+        /* 1/16 headroom, not doubling: this table is charged to the DRAM budget. */
+        size_t nn = (size_t)leaf_id + leaf_id / 16u + 64u;
         leaf_meta *nlm = (leaf_meta *)realloc(fe->lm, nn * sizeof(leaf_meta));
         if (!nlm) abort();
         memset(nlm + fe->lm_n, 0, (nn - fe->lm_n) * sizeof(leaf_meta));
@@ -206,6 +224,12 @@ uint8_t fe_touch_leaf(freq_est *fe, nid_t leaf_id, bool is_write, bool is_scan) 
         m->wr_ewma = (uint8_t)((m->wr_ewma * 7u + target + 4u) >> 3);
     }
     return m->c_tot;
+}
+
+double fe_key_rate(const freq_est *fe, uint8_t c) {
+    if (!fe->exact) return fe_rate(fe, c);
+    double p = (double)c / (fe->z_mass > 1.0 ? fe->z_mass : 1.0);
+    return p > 1.0 ? 1.0 : p;
 }
 
 double fe_rate(const freq_est *fe, uint8_t c) {
@@ -284,15 +308,21 @@ void fe_tick(freq_est *fe, uint64_t key, bool is_hot_hit) {
         fe->epoch_left = fe->epoch_len;
         fe->z_mass = fe->z_mass * 0.5 + 1.0;
         const unsigned k = 1u << FE_RES_SH; /* halve counts */
-        for (size_t i = 0; i < FE_SK_ROWS * fe->skw; i++)
-            fe->sk[i] = fe->sk[i] > k ? (uint8_t)(fe->sk[i] - k) : 0;
+        for (size_t i = 0, e = sk_bytes(fe); i < e; i++)
+            fe->sk[i] = fe->exact ? (uint8_t)((fe->sk[i] >> 1) & 0x77u) : fe->sk[i] > k ? (uint8_t)(fe->sk[i] - k) : 0;
         for (size_t i = 0; i < fe->lm_n; i++) {
             fe->lm[i].c_tot  = fe->lm[i].c_tot  > k ? (uint8_t)(fe->lm[i].c_tot  - k) : 0;
             fe->lm[i].c_scan = fe->lm[i].c_scan > k ? (uint8_t)(fe->lm[i].c_scan - k) : 0;
-            fe->lm[i].hot_rate_sum *= 0.5f;
         }
         memset(fe->dk, 0, fe->dkbits / 8);
     }
+}
+
+void fe_set_saturating(freq_est *fe, bool on) {
+    if (on == fe->exact) return;
+    /* Two 4-bit cells per byte: twice the columns in the same memory. Call before use. */
+    fe->skw = on ? fe->skw * 2 : fe->skw / 2;
+    fe->exact = on;
 }
 
 uint16_t fe_epoch(const freq_est *fe)          { return fe->epoch; }
@@ -302,5 +332,5 @@ size_t   fe_leaf_slots(const freq_est *fe)     { return fe->lm_n; }
 
 size_t fe_dram_bytes(const freq_est *fe) {
     return sizeof(freq_est) + (fe->exp ? FE_NEXP * sizeof(ms_expert) : 0)
-         + FE_SK_ROWS * fe->skw + fe->dkbits / 8 + fe->lm_n * sizeof(leaf_meta);
+         + sk_bytes(fe) + fe->dkbits / 8 + fe->lm_n * sizeof(leaf_meta);
 }

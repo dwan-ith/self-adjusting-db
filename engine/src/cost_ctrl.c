@@ -3,8 +3,11 @@
  * Implements Section 4 of the Q1 implementation plan.
  */
 #include "cost_ctrl.h"
+#include "minisim.h"
+#include "ghost.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -45,6 +48,9 @@ struct cost_ctrl {
     uint8_t    *pending_slab;
     uint8_t    *tmp_val;
     bool        in_drain;
+    uint32_t    adm_margin;            /* counter steps a candidate must win by */
+    minisim    *ms;                    /* POL_MINISIM only */
+    ghost      *gh;                    /* POL_GHOST only (baseline) */
 };
 
 static inline uint64_t cc_mix(uint64_t z) {
@@ -82,8 +88,7 @@ static void leaf_list_link(cost_ctrl *cc, nid_t leaf_id, hot_handle h, double ra
     if (lm->leaf_head) hi_hdr(cc->hi, lm->leaf_head)->leaf_prev = h;
     lm->leaf_head = h;
     lm->hot_count++;
-    lm->hot_bytes += (uint32_t)hi_bytes_per_rec(cc->hi);
-    lm->hot_rate_sum += (float)rate;
+    (void)rate;
     if (lm->state == LEAF_COLD) lm->state = LEAF_RECORD;
 }
 
@@ -91,8 +96,6 @@ static void leaf_list_unlink(cost_ctrl *cc, hot_handle h) {
     hot_hdr *hd = hi_hdr(cc->hi, h);
     nid_t leaf_id = hd->owner_leaf;
     leaf_meta *lm = fe_leaf(cc->fe, leaf_id);
-    uint8_t eff = fe_eff(cc->fe, hd->lc, hd->ep);
-    double rate = fe_rate(cc->fe, eff);
 
     if (hd->leaf_prev) hi_hdr(cc->hi, hd->leaf_prev)->leaf_next = hd->leaf_next;
     else if (lm->leaf_head == h) lm->leaf_head = hd->leaf_next;
@@ -101,20 +104,20 @@ static void leaf_list_unlink(cost_ctrl *cc, hot_handle h) {
     hd->leaf_next = 0;
 
     if (lm->hot_count > 0) lm->hot_count--;
-    uint32_t bpr = (uint32_t)hi_bytes_per_rec(cc->hi);
-    lm->hot_bytes = lm->hot_bytes > bpr ? (lm->hot_bytes - bpr) : 0;
-    lm->hot_rate_sum = (lm->hot_rate_sum > (float)rate) ? (lm->hot_rate_sum - (float)rate) : 0.0f;
-    if (lm->hot_count == 0) {
-        lm->hot_bytes = 0;
-        lm->hot_rate_sum = 0.0f;
-        if (lm->state == LEAF_RECORD) lm->state = LEAF_COLD;
-    }
+    if (lm->hot_count == 0 && lm->state == LEAF_RECORD) lm->state = LEAF_COLD;
+}
+
+/* Density gate: is this record at least kappa times hotter than its leaf's mean? */
+static bool dense_enough(const cost_ctrl *cc, const leaf_meta *lm, double rec_rate, uint8_t leaf_c) {
+    double kappa = cc->cfg.kappa > 0.0 ? cc->cfg.kappa : 8.0;
+    return lm->leaf_recs <= 1 || rec_rate > kappa * fe_rate(cc->fe, leaf_c) / (double)lm->leaf_recs;
 }
 
 /* ---------------- DRAM accounting ---------------- */
 
 size_t cc_dram_bytes(const cost_ctrl *cc) {
-    return sizeof(cost_ctrl) + (size_t)CC_MAX_PENDING * cc->cfg.vsize + cc->cfg.vsize;
+    return sizeof(cost_ctrl) + (size_t)CC_MAX_PENDING * cc->cfg.vsize + cc->cfg.vsize
+         + minisim_dram_bytes(cc->ms) + ghost_dram_bytes(cc->gh);
 }
 
 static size_t fixed_overhead(const cost_ctrl *cc) {
@@ -134,6 +137,12 @@ void cc_refresh_budget(cost_ctrl *cc) {
     }
 }
 
+/* Memory that pages and records compete for. */
+static size_t cacheable_bytes(const cost_ctrl *cc) {
+    size_t fixed = fixed_overhead(cc) + ns_pinned_bytes(dt_store(cc->dt)) + CC_MIN_PAGE_BUF;
+    return cc->cfg.budget > fixed + NS_BLOCK ? cc->cfg.budget - fixed : NS_BLOCK;
+}
+
 static size_t max_hot_bytes_allowed(const cost_ctrl *cc) {
     nstore *ns = dt_store(cc->dt);
     size_t fixed = fixed_overhead(cc) + ns_pinned_bytes(ns) + CC_MIN_PAGE_BUF;
@@ -146,6 +155,8 @@ static size_t max_hot_bytes_allowed(const cost_ctrl *cc) {
         return (size_t)((double)avail * s);
     }
     if (cc->cfg.policy == POL_RECORD_ONLY) return (size_t)((double)avail * 0.95);
+    if (cc->cfg.policy == POL_GHOST) return (size_t)((double)avail * ghost_share(cc->gh));
+    if (cc->cfg.policy == POL_MINISIM) return (size_t)((double)avail * minisim_current(cc->ms).share);
     /* POL_COST_MODEL / POL_COST_MODEL_ADAPT: dynamic 0..92% governed by lambda_t */
     return (size_t)((double)avail * 0.92);
 }
@@ -166,6 +177,7 @@ bool cc_evict_handle(cost_ctrl *cc, hot_handle h, bool writeback) {
     }
     uint8_t eff = fe_eff(cc->fe, ev.lc, ev.ep);
     fe_raise_cold(cc->fe, ev.key, eff);
+    if (cc->gh) ghost_drop_rec(cc->gh, ev.key);
     cc->st->demotions++;
     return true;
 }
@@ -187,10 +199,10 @@ static hot_handle pick_weakest_hot(cost_ctrl *cc, double *util_out, uint8_t *cnt
         hot_hdr *hd = hi_hdr(cc->hi, samp[i]);
         uint8_t c = fe_eff(cc->fe, hd->lc, hd->ep);
         const leaf_meta *lm = fe_leaf_ro(cc->fe, hd->owner_leaf);
-        uint32_t pbytes = (lm && lm->leaf_bytes) ? lm->leaf_bytes : NS_BLOCK;
+        uint32_t pbytes = (lm && lm_bytes(lm)) ? lm_bytes(lm) : NS_BLOCK;
         double lr, leff;
         io_costs(cc, pbytes, hd->wr_ewma, &lr, &leff);
-        double u = fe_rate(cc->fe, c) * leff / m_rec;
+        double u = fe_key_rate(cc->fe, c) * leff / m_rec;
         if (u < best_u) {
             best_u = u;
             best_c = c;
@@ -205,18 +217,23 @@ static hot_handle pick_weakest_hot(cost_ctrl *cc, double *util_out, uint8_t *cnt
 /* Compute exact O(1) Delta_P(t) = B_page(P) - B_rec(P) from Section 4.3 */
 static double compute_delta_page(const cost_ctrl *cc, const leaf_meta *lm,
                                  double *h_up_out, double *leff_out) {
-    uint32_t mp = lm->leaf_bytes ? lm->leaf_bytes : (NS_BLOCK - 16u);
+    uint32_t mp = lm_bytes(lm) ? lm_bytes(lm) : (NS_BLOCK - 16u);
     double lr, leff;
     io_costs(cc, mp, lm->wr_ewma, &lr, &leff);
     double p_tot  = fe_rate(cc->fe, lm->c_tot);
     double p_scan = fe_rate(cc->fe, lm->c_scan);
-    double p_hot  = (double)lm->hot_rate_sum;
+    double p_hot  = 0.0;                  /* a leaf holds few hot records: walk them */
+    for (hot_handle h = lm->leaf_head; h;) {
+        const hot_hdr *hd = hi_hdr(cc->hi, h);
+        p_hot += fe_key_rate(cc->fe, fe_eff(cc->fe, hd->lc, hd->ep));
+        h = hd->leaf_next;
+    }
     double p_cold = p_tot > p_hot ? (p_tot - p_hot) : 0.0;
 
     double lr_base, leff_base;
     io_costs(cc, NS_BLOCK, 0, &lr_base, &leff_base);
     double lam_eff = (cc->prev_lr > 1e-6) ? (cc->lambda * (lr_base / cc->prev_lr)) : cc->lambda;
-    double extra_bytes = (double)mp - (double)lm->hot_bytes;
+    double extra_bytes = (double)mp - (double)lm->hot_count * (double)hi_bytes_per_rec(cc->hi);
     double delta = p_cold * leff + p_scan * lr - lam_eff * extra_bytes;
 
     /* Asymmetric upward hysteresis incorporating migration read + CPU detach cost */
@@ -238,7 +255,7 @@ static void promote_leaf_to_page(cost_ctrl *cc, nid_t leaf_id, uint64_t sample_k
 
     /* Guard: do not promote to State 2 if page cache has no unpinned headroom */
     nstore *ns = dt_store(cc->dt);
-    size_t mp = lm0->leaf_bytes ? lm0->leaf_bytes : NS_BLOCK;
+    size_t mp = lm_bytes(lm0) ? lm_bytes(lm0) : NS_BLOCK;
     size_t used_side = fixed_overhead(cc) + hi_dram_bytes(cc->hi);
     size_t page_budget = cc->cfg.budget > used_side ? (cc->cfg.budget - used_side) : 0;
     size_t unpinned_cap = page_budget > ns_pinned_bytes(ns) ? (page_budget - ns_pinned_bytes(ns)) : 0;
@@ -256,8 +273,6 @@ static void promote_leaf_to_page(cost_ctrl *cc, nid_t leaf_id, uint64_t sample_k
     leaf_meta *lm = fe_leaf(cc->fe, leaf_id);
     lm->state = LEAF_PAGE;
     lm->hot_count = 0;
-    lm->hot_bytes = 0;
-    lm->hot_rate_sum = 0.0f;
     ns_set_clock_weight(ns, leaf_id, 6);
     if (cc->hi->vt->shrink_if_needed) cc->hi->vt->shrink_if_needed(cc->hi);
     cc_refresh_budget(cc);
@@ -276,10 +291,10 @@ static bool admit_record(cost_ctrl *cc, nid_t leaf_id, uint64_t key,
     if (lm->state == LEAF_PAGE) return false;
 
     double m_rec = (double)hi_bytes_per_rec(cc->hi);
-    uint32_t mp = lm->leaf_bytes ? lm->leaf_bytes : (NS_BLOCK - 16u);
+    uint32_t mp = lm_bytes(lm) ? lm_bytes(lm) : (NS_BLOCK - 16u);
     double lr, leff;
     io_costs(cc, mp, wr_ewma, &lr, &leff);
-    double cand_rate = fe_rate(cc->fe, c);
+    double cand_rate = fe_key_rate(cc->fe, c);
     double cand_util = cand_rate * leff / m_rec;
 
     size_t max_hb = max_hot_bytes_allowed(cc);
@@ -303,9 +318,10 @@ static bool admit_record(cost_ctrl *cc, nid_t leaf_id, uint64_t key,
         double vic_u = 0.0; uint8_t vic_c = 0;
         hot_handle vh = pick_weakest_hot(cc, &vic_u, &vic_c);
         if (!vh) return false;
-        bool beats = is_cost_pol ? (cand_util > vic_u * 1.10) : (c > vic_c + 2u);
+        bool beats = is_cost_pol ? (cand_util > vic_u * 1.10) : (c > vic_c + cc->adm_margin);
         if (!beats) {
             cc->st->admission_rejects++;
+            if (cc->gh) ghost_drop_rec(cc->gh, key);
             return false;
         }
         /* Copy val safely because val may point into a leaf buffer that eviction could touch */
@@ -355,7 +371,7 @@ static bool on_evicted_rec(void *c, uint64_t key, const void *val, uint32_t len)
     if (cc->pending_n >= CC_MAX_PENDING) return false;
     uint8_t cnt = fe_est_cold(cc->fe, key);
     if (cnt < 2) return true;
-    double rr = fe_rate(cc->fe, cnt);
+    double rr = fe_key_rate(cc->fe, cnt);
     /* Asymmetric downward hysteresis: extract only genuine hot outliers from evicted pages,
      * never densely clustered hotspot pages (prevents 1<->2 ping-pong). */
     if (ec->avg_leaf_rate > 0.0 && rr <= 2.5 * ec->avg_leaf_rate) return true;
@@ -374,6 +390,7 @@ static bool on_evicted_rec(void *c, uint64_t key, const void *val, uint32_t len)
 
 void cc_on_page_evict_hook(void *ctx, nid_t id, const void *buf, uint32_t bytes) {
     cost_ctrl *cc = (cost_ctrl *)ctx;
+    if (cc->gh) { ghost_drop_page(cc->gh, id); return; }
     if (cc->in_drain || cc->cfg.policy == POL_PAGE_ONLY) return;
     bool is_cost_pol = (cc->cfg.policy == POL_COST_MODEL || cc->cfg.policy == POL_COST_MODEL_ADAPT);
     leaf_meta *lm = (id < fe_leaf_slots(cc->fe)) ? fe_leaf(cc->fe, id) : NULL;
@@ -418,9 +435,9 @@ void cc_drain_pending(cost_ctrl *cc) {
 void cc_on_hot_hit(cost_ctrl *cc, hot_handle h, bool is_write) {
     hot_hdr *hd = hi_hdr(cc->hi, h);
     uint8_t old_c = fe_eff(cc->fe, hd->lc, hd->ep);
-    double old_r = fe_rate(cc->fe, old_c);
+    double old_r = fe_key_rate(cc->fe, old_c);
     uint8_t new_c = fe_touch_hot(cc->fe, &hd->lc, &hd->ep);
-    double new_r = fe_rate(cc->fe, new_c);
+    double new_r = fe_key_rate(cc->fe, new_c);
 
     if (is_write) {
         cc->hot_writes++;
@@ -432,11 +449,10 @@ void cc_on_hot_hit(cost_ctrl *cc, hot_handle h, bool is_write) {
     /* Update owning leaf's total heat on EVERY hot hit to prevent promotion cascades! */
     fe_touch_leaf(cc->fe, hd->owner_leaf, is_write, false);
     leaf_meta *lm = fe_leaf(cc->fe, hd->owner_leaf);
-    if (new_r != old_r) {
-        double nr = (double)lm->hot_rate_sum - old_r + new_r;
-        lm->hot_rate_sum = nr > 0.0 ? (float)nr : 0.0f;
-        if (cc->hi->vt->notify_heat) cc->hi->vt->notify_heat(cc->hi, h, old_r, new_r);
-    }
+    if (new_r != old_r && cc->hi->vt->notify_heat) cc->hi->vt->notify_heat(cc->hi, h, old_r, new_r);
+    if (cc->ms && minisim_sampled(cc->ms, hd->owner_leaf))
+        minisim_access(cc->ms, hd->owner_leaf, lm_bytes(lm), hd->key, new_c, fe_epoch(cc->fe),
+                       dense_enough(cc, lm, new_r, lm->c_tot), is_write, false);
 }
 
 void cc_on_cold_access(cost_ctrl *cc, const dt_leaf_info *info, uint64_t key,
@@ -445,21 +461,37 @@ void cc_on_cold_access(cost_ctrl *cc, const dt_leaf_info *info, uint64_t key,
     nid_t leaf_id = info->leaf_id;
     leaf_meta *lm = fe_leaf(cc->fe, leaf_id);
     lm->leaf_recs  = (uint16_t)(info->leaf_recs > 0 ? info->leaf_recs : 1);
-    lm->leaf_bytes = info->leaf_bytes ? info->leaf_bytes : (NS_BLOCK - 16u);
+    lm->leaf_b16 = (uint16_t)(((info->leaf_bytes ? info->leaf_bytes : NS_BLOCK - 16u) + 15u) >> 4);
 
     uint8_t cl = fe_touch_leaf(cc->fe, leaf_id, is_write, false);
     if (cc->cfg.policy == POL_PAGE_ONLY) return;
 
     bool passed_dk = false;
     uint8_t c = fe_touch_cold(cc->fe, key, &passed_dk);
+    if (cc->ms) {
+        bool dense = dense_enough(cc, lm, fe_key_rate(cc->fe, c), cl);
+        if (minisim_sampled(cc->ms, leaf_id))
+            minisim_access(cc->ms, leaf_id, lm_bytes(lm), key, passed_dk ? c : 0,
+                           fe_epoch(cc->fe), dense, is_write, false);
+        ms_policy mp = minisim_current(cc->ms);
+        if (!passed_dk || c < 2 || mp.share <= 0.0) return;
+        if (mp.gate && !dense) { cc->st->density_rejects++; return; }
+        admit_record(cc, leaf_id, key, val, (uint16_t)len, c, lm->wr_ewma, false);
+        return;
+    }
+    if (cc->gh) {
+        if (!info->was_cached)
+            ghost_miss(cc->gh, key, leaf_id, hi_dram_bytes(cc->hi),
+                       ns_resident_bytes(dt_store(cc->dt)) - ns_pinned_bytes(dt_store(cc->dt)));
+        if (passed_dk && c >= 2)
+            admit_record(cc, leaf_id, key, val, (uint16_t)len, c, lm->wr_ewma, false);
+        return;
+    }
     if (!passed_dk || c < 2) return;
 
     /* Policy dispatch */
     if (cc->cfg.policy == POL_DENSITY_KAPPA) {
-        double kappa = cc->cfg.kappa > 0.0 ? cc->cfg.kappa : 8.0;
-        double rec_rate = fe_rate(cc->fe, c);
-        double avg_leaf = fe_rate(cc->fe, cl) / (double)(lm->leaf_recs > 0 ? lm->leaf_recs : 1);
-        if (lm->leaf_recs > 1 && rec_rate <= kappa * avg_leaf) {
+        if (!dense_enough(cc, lm, fe_key_rate(cc->fe, c), cl)) {
             cc->st->density_rejects++;
             return;
         }
@@ -502,6 +534,9 @@ void cc_on_cold_access(cost_ctrl *cc, const dt_leaf_info *info, uint64_t key,
 void cc_on_scan_leaf(cost_ctrl *cc, nid_t leaf_id) {
     if (!leaf_id) return;
     fe_touch_leaf(cc->fe, leaf_id, false, true);
+    if (cc->ms && minisim_sampled(cc->ms, leaf_id))
+        minisim_access(cc->ms, leaf_id, lm_bytes(fe_leaf(cc->fe, leaf_id)), 0, 0,
+                       fe_epoch(cc->fe), false, false, true);
 }
 
 /* ---------------- primal-dual shadow price lambda_t update ---------------- */
@@ -536,10 +571,10 @@ static void update_shadow_price(cost_ctrl *cc) {
         hot_hdr *hd = hi_hdr(cc->hi, hs[i]);
         uint8_t c = fe_eff(cc->fe, hd->lc, hd->ep);
         const leaf_meta *lm = fe_leaf_ro(cc->fe, hd->owner_leaf);
-        uint32_t pb = (lm && lm->leaf_bytes) ? lm->leaf_bytes : NS_BLOCK;
+        uint32_t pb = (lm && lm_bytes(lm)) ? lm_bytes(lm) : NS_BLOCK;
         double lr, leff;
         io_costs(cc, pb, hd->wr_ewma, &lr, &leff);
-        utils[nu++] = fe_rate(cc->fe, c) * leff / m_rec;
+        utils[nu++] = fe_key_rate(cc->fe, c) * leff / m_rec;
     }
 
     /* Sample marginal utilities of unpinned cached pages */
@@ -597,11 +632,35 @@ static void update_shadow_price(cost_ctrl *cc) {
     cc->st->decay_switches = fe_decay_switches(cc->fe);
 }
 
+static void on_moved(void *ctx, uint32_t leaf, hot_handle now) {
+    fe_leaf(((cost_ctrl *)ctx)->fe, leaf)->leaf_head = now;
+}
+
 void cc_tick(cost_ctrl *cc, uint64_t key, bool is_hot_hit) {
     fe_tick(cc->fe, key, is_hot_hit);
     if (++cc->ctrl_ops >= CC_CTRL_WINDOW) {
         cc->ctrl_ops = 0;
         update_shadow_price(cc);
+        if (cc->ms) {
+            size_t now = cacheable_bytes(cc), was = minisim_cacheable(cc->ms);
+            if (now + now / 16u < was || was + was / 16u < now) {
+                cc->ms = minisim_resize(cc->ms, now, (size_t)hi_bytes_per_rec(cc->hi), cc->cfg.budget / 50);
+                cc_refresh_budget(cc);
+            }
+            minisim_decide(cc->ms);
+        }
+    }
+    /* After the split moves toward pages, hand memory back a few records at a time. */
+    if ((cc->ms || cc->gh) && hi_dram_bytes(cc->hi) > max_hot_bytes_allowed(cc) + 192u * hi_bytes_per_rec(cc->hi)) {
+        for (int i = 0; i < 4 && hi_count(cc->hi); i++) {
+            hot_handle v = pick_weakest_hot(cc, NULL, NULL);
+            if (!v || !cc_evict_handle(cc, v, true)) break;
+        }
+        if ((cc->ctrl_ops & 63u) == 0) {
+            hot_hash_compact(cc->hi, on_moved, cc);
+            if (cc->hi->vt->shrink_if_needed) cc->hi->vt->shrink_if_needed(cc->hi);
+            cc_refresh_budget(cc);
+        }
     }
 }
 
@@ -651,6 +710,7 @@ cost_ctrl *cc_create(const adse_config *cfg, disk_tree *dt, hot_index *hi, freq_
     cost_ctrl *cc = (cost_ctrl *)calloc(1, sizeof *cc);
     if (!cc) abort();
     cc->cfg = *cfg;
+    bool is_cost = cfg->policy == POL_COST_MODEL || cfg->policy == POL_COST_MODEL_ADAPT;
     cc->dt = dt;
     cc->hi = hi;
     cc->fe = fe;
@@ -672,6 +732,19 @@ cost_ctrl *cc_create(const adse_config *cfg, disk_tree *dt, hot_index *hi, freq_
     cc->st->lambda_cur = cc->lambda;
 
     ns_set_evict_hook(dt_store(dt), cc_on_page_evict_hook, cc);
+    cc->adm_margin = is_cost ? 2u : 0u;
+    fe_set_saturating(fe, !is_cost);
+    if (cfg->policy == POL_GHOST) cc->gh = ghost_create(cacheable_bytes(cc), (size_t)hi_bytes_per_rec(hi),
+                                                         cfg->ackey_rule);
+    if (cfg->policy == POL_MINISIM) {
+        nstore *ns = dt_store(dt);
+        size_t avail = cacheable_bytes(cc);
+        /* Device costs are read once here: decisions never depend on live timings. */
+        double ar, br, aw, bw;
+        ns_get_device_model(ns, &ar, &br, &aw, &bw);
+        cc->ms = minisim_create(avail, (size_t)hi_bytes_per_rec(hi), cfg->budget / 50,
+                                ar + NS_BLOCK / br, aw + NS_BLOCK / bw, cc->rng);
+    }
     cc_refresh_budget(cc);
     return cc;
 }
@@ -679,9 +752,21 @@ cost_ctrl *cc_create(const adse_config *cfg, disk_tree *dt, hot_index *hi, freq_
 void cc_destroy(cost_ctrl *cc) {
     if (!cc) return;
     if (cc->dt && dt_store(cc->dt)) ns_set_evict_hook(dt_store(cc->dt), NULL, NULL);
+    minisim_destroy(cc->ms);
+    ghost_destroy(cc->gh);
     free(cc->tmp_val);
     free(cc->pending_slab);
     free(cc);
+}
+
+void cc_print_sim(const cost_ctrl *cc) {
+    if (!cc->ms) return;
+    printf("    sim 1/%u, %llu switches:", 1u << minisim_shift(cc->ms), (unsigned long long)minisim_switches(cc->ms));
+    for (unsigned p = 0; p < MS_NPOL; p++) {
+        ms_policy q; double c = minisim_cost(cc->ms, p, &q);
+        printf(" %.2f%s=%.2f", q.share, q.gate ? "g" : "", c);
+    }
+    printf("\n");
 }
 
 bool cc_validate(const cost_ctrl *cc) {

@@ -286,6 +286,10 @@ static bool parse_engine(const char *name, eng_class *cls, adse_config *ac) {
     if (!strcmp(name, "adse_rec"))        { *cls = K_ADSE; ac->disk_tree = DT_BTREE; ac->policy = POL_RECORD_ONLY; return true; }
     if (!strcmp(name, "adse_5050"))       { *cls = K_ADSE; ac->disk_tree = DT_BTREE; ac->policy = POL_FIXED_50_50; return true; }
     if (!strcmp(name, "adse_kappa"))      { *cls = K_ADSE; ac->disk_tree = DT_BTREE; ac->policy = POL_DENSITY_KAPPA; return true; }
+    if (!strcmp(name, "adse_sim"))        { *cls = K_ADSE; ac->disk_tree = DT_BTREE; ac->policy = POL_MINISIM; return true; }
+    if (!strcmp(name, "adse_ghost"))      { *cls = K_ADSE; ac->disk_tree = DT_BTREE; ac->policy = POL_GHOST; return true; }
+    if (!strcmp(name, "adse_ackey"))      { *cls = K_ADSE; ac->disk_tree = DT_BTREE; ac->policy = POL_GHOST; ac->ackey_rule = true; return true; }
+    if (!strcmp(name, "adse_simcanon"))   { *cls = K_ADSE; ac->disk_tree = DT_CANON; ac->policy = POL_MINISIM; return true; }
     if (!strcmp(name, "btreep"))          { *cls = K_BT;  return true; }
     if (!strcmp(name, "twotree"))         { *cls = K_TT;  return true; }
     if (!strcmp(name, "szxp"))            { *cls = K_SZX; return true; }
@@ -534,6 +538,20 @@ int main(int argc, char **argv) {
     printf("%-15s %-22s %4.1f%% s=%d | %8.0f ops/s p99 %7.1f us | rd %.4f (%5.0f B) wr %.4f wal %.0f B | dram %.2f/%.2f MB%s\n",
            ename, wname, bpct, seed, (double)ops / secs, p99, rd, rb, wr, walb,
            peak_dram / 1e6, (double)budget / 1e6, dram_ok ? "" : " [OVER-BUDGET!]");
+
+    if (getenv("DIAG") && adb) {
+        const adse_stats *d = adse_get_stats(adb);
+        printf("    diag: hot %zu rec %.1f%% | resident pages %.1f%% pinned %.1f%% store-ovh %.1f%% | hot-hit %.3f | rejects cost %llu adm %llu dens %llu | promo %llu 1to2 %llu lambda %.2e\n",
+               adse_hot_count(adb), 100.0 * (double)adse_hot_bytes(adb) / (double)budget,
+               100.0 * (double)ns_resident_bytes(ns) / (double)budget,
+               100.0 * (double)ns_pinned_bytes(ns) / (double)budget,
+               100.0 * (double)ns_overhead_bytes(ns) / (double)budget,
+               (double)d->hot_hits / (double)(d->gets + d->puts + 1),
+               (unsigned long long)d->cost_rejects, (unsigned long long)d->admission_rejects,
+               (unsigned long long)d->density_rejects, (unsigned long long)d->promotions,
+               (unsigned long long)d->state_1_to_2, d->lambda_cur);
+        adse_print_sim(adb);
+    }
 
     FILE *csv = fopen(out_csv, "a");
     if (csv) {

@@ -26,6 +26,8 @@ typedef enum {
     POL_FIXED_50_50      = 2,  /* static 50/50 DRAM split */
     POL_DENSITY_KAPPA    = 3,  /* heuristic density gate (kappa=8, static cap) */
     POL_COST_MODEL       = 4,  /* device-calibrated Lagrangian cost controller */
+    POL_MINISIM          = 6,  /* split chosen by miniature simulation (minisim.h) */
+    POL_GHOST            = 7,  /* baseline: split moved by ghost-cache hits (ghost.h) */
     POL_COST_MODEL_ADAPT = 5   /* POL_COST_MODEL + non-stationary decay adaptation */
 } adse_policy;
 
@@ -42,6 +44,7 @@ typedef struct {
     bool        digests;        /* for DT_CANON / DT_PROLLY */
     double      kappa;          /* for POL_DENSITY_KAPPA (default 8.0) */
     double      hot_share;      /* cap for static policies (default 0.5 / 0.85) */
+    bool        ackey_rule;     /* POL_GHOST: AC-Key step rule instead of ARC */
     double      half_life;      /* 0 = auto */
     /* Optional device I/O profile override (all > 0 to enable override) */
     double      dev_alpha_r_us, dev_beta_r_b_us;
@@ -92,6 +95,7 @@ uint64_t   adse_wal_commits(const adse *db);
 uint64_t   adse_wal_sync_ns(const adse *db);
 const adse_stats *adse_get_stats(const adse *db);
 void       adse_reset_stats(adse *db);
+void       adse_print_sim(const adse *db);   /* diagnostics: simulated cost per candidate */
 bool       adse_validate(adse *db);
 uint64_t   adse_shape_hash(adse *db);
 void       adse_root_digest(adse *db, uint8_t out[32]);

@@ -23,7 +23,7 @@ $store = @('src/nstore.c', 'src/wal.c')
 $adse  = @('src/nstore.c', 'src/wal.c', 'src/dbt.c', 'src/sha256.c', 'src/cbt.c', 'src/szx.c',
            'src/zz_fast.c', 'src/disk_tree.c', 'src/hot_hash.c', 'src/hot_perleaf.c',
            'src/hot_btree.c', 'src/hot_treap.c', 'src/hot_zz.c', 'src/hot_zz_aug.c',
-           'src/hot_index.c', 'src/freq_est.c', 'src/cost_ctrl.c', 'src/adse.c')
+           'src/hot_index.c', 'src/freq_est.c', 'src/cost_ctrl.c', 'src/minisim.c', 'src/ghost.c', 'src/adse.c')
 
 function Compile($srcs, $out, $extra = @()) {
     & gcc @cf @extra @srcs -lm -o $out

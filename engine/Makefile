@@ -6,7 +6,7 @@ STORE    = src/nstore.c src/wal.c
 ADSE     = $(STORE) src/dbt.c src/sha256.c src/cbt.c src/szx.c src/zz_fast.c \
            src/disk_tree.c src/hot_hash.c src/hot_perleaf.c src/hot_btree.c \
            src/hot_treap.c src/hot_zz.c src/hot_zz_aug.c src/hot_index.c \
-           src/freq_est.c src/cost_ctrl.c src/adse.c
+           src/freq_est.c src/cost_ctrl.c src/minisim.c src/ghost.c src/adse.c
 DISK     = $(STORE) src/dbt.c src/szz.c src/szx.c src/sha256.c src/cbt.c src/cdb.c src/zzt.c src/zz_fast.c
 
 TESTS = build/test_zipzip build/test_zz_fast_art build/test_nstore build/test_dbt \
@@ -17,7 +17,8 @@ TESTS = build/test_zipzip build/test_zz_fast_art build/test_nstore build/test_db
 BENCHES = build/bench_lookup build/bench_concurrent build/sim_tier \
           build/bench_real build/bench_real_trackA build/bench_cdb \
           build/bench_trackA build/bench_concurrent_trackA build/trace_conv \
-          build/bench_adse build/bench_hotindex build/bench_adse_mt build/oracle_solver
+          build/bench_adse build/bench_hotindex build/bench_adse_mt build/oracle_solver \
+          build/bench_paper2_ablation
 
 all: $(TESTS) $(BENCHES)
 
@@ -100,6 +101,9 @@ build/bench_cdb: $(STORE) src/dbt.c src/sha256.c src/cbt.c src/cdb.c bench/bench
 	$(CC) $(CFLAGS) $(INC) $^ -lm -o $@
 
 build/bench_trackA: $(MEM) bench/bench_trackA.c | build
+	$(CC) $(CFLAGS) $(INC) $^ -lm -o $@
+
+build/bench_paper2_ablation: $(MEM) bench/bench_paper2_ablation.c | build
 	$(CC) $(CFLAGS) $(INC) $^ -lm -o $@
 
 build/bench_concurrent_trackA: src/zz_fast.c src/art.c src/splay.c bench/bench_concurrent_trackA.c | build

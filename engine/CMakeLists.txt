@@ -36,7 +36,7 @@ add_library(engine_mem STATIC src/zipzip.c src/splay.c src/btree.c src/bzz.c src
 add_library(engine_disk STATIC
     src/nstore.c src/wal.c src/dbt.c src/szz.c src/szx.c src/sha256.c src/cbt.c src/cdb.c src/zzt.c
     src/disk_tree.c src/hot_hash.c src/hot_perleaf.c src/hot_btree.c src/hot_treap.c
-    src/hot_zz.c src/hot_zz_aug.c src/hot_index.c src/freq_est.c src/cost_ctrl.c
+    src/hot_zz.c src/hot_zz_aug.c src/hot_index.c src/freq_est.c src/cost_ctrl.c src/minisim.c src/ghost.c
     src/adse.c src/adse_mt.c)
 target_link_libraries(engine_disk PUBLIC engine_mem Threads::Threads ${MATH_LIB})
 
