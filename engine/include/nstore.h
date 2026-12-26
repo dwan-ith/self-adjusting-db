@@ -28,8 +28,10 @@
 typedef uint32_t nid_t;                 /* 0 = null */
 
 typedef struct {
-    uint64_t reads, writes;             /* node extent I/Os                */
+    uint64_t reads, writes;             /* node extent I/Os (data + digest) */
     uint64_t read_bytes, write_bytes;
+    uint64_t digest_reads, digest_writes; /* subset of reads/writes for F_DIGEST nodes */
+    uint64_t digest_read_bytes, digest_write_bytes;
     uint64_t read_ns_total, write_ns_total;
     double   ewma_read_lat_us, ewma_read_bw_b_per_us;
     double   ewma_write_lat_us, ewma_write_bw_b_per_us;
@@ -95,6 +97,11 @@ void    ns_calibrate_device(nstore *s);
 void    ns_checkpoint(nstore *s, const void *meta, size_t meta_len, uint64_t lsn);
 
 void    ns_set_budget(nstore *s, size_t budget);
+void    ns_set_digest_class(nstore *s, nid_t id, bool on);
+void    ns_set_digest_budget(nstore *s, size_t d_budget, bool split_on);
+void    ns_set_digest_pin_all(nstore *s, bool on);
+bool    ns_digest_pin_all(const nstore *s);
+size_t  ns_digest_resident_bytes(const nstore *s);
 size_t  ns_resident_bytes(const nstore *s);
 size_t  ns_pinned_bytes(const nstore *s);
 size_t  ns_overhead_bytes(const nstore *s);   /* mapping table              */

@@ -290,6 +290,11 @@ static bool parse_engine(const char *name, eng_class *cls, adse_config *ac) {
     if (!strcmp(name, "adse_ghost"))      { *cls = K_ADSE; ac->disk_tree = DT_BTREE; ac->policy = POL_GHOST; return true; }
     if (!strcmp(name, "adse_ackey"))      { *cls = K_ADSE; ac->disk_tree = DT_BTREE; ac->policy = POL_GHOST; ac->ackey_rule = true; return true; }
     if (!strcmp(name, "adse_simcanon"))   { *cls = K_ADSE; ac->disk_tree = DT_CANON; ac->policy = POL_MINISIM; return true; }
+    if (!strcmp(name, "adse_canon_fix"))  {
+        *cls = K_ADSE; ac->disk_tree = DT_CANON; ac->policy = POL_FIXED_50_50;
+        ac->digests = true; ac->hot_share = 0.50;
+        return true;
+    }
     if (!strcmp(name, "btreep"))          { *cls = K_BT;  return true; }
     if (!strcmp(name, "twotree"))         { *cls = K_TT;  return true; }
     if (!strcmp(name, "szxp"))            { *cls = K_SZX; return true; }
@@ -377,6 +382,8 @@ int main(int argc, char **argv) {
 
     int sync_every = getenv("SYNC_EVERY") ? atoi(getenv("SYNC_EVERY")) : 64;
     uint64_t ckpt_every = getenv("CKPT_EVERY") ? strtoull(getenv("CKPT_EVERY"), NULL, 10) : 250000;
+    uint64_t digest_every = getenv("DIGEST_EVERY") ? strtoull(getenv("DIGEST_EVERY"), NULL, 10) : 0;
+    uint8_t root_dig[32];
     size_t budget = (size_t)(data * bpct / 100.0);
 
     bool is_trace = false, native_tr = false;
@@ -404,6 +411,24 @@ int main(int argc, char **argv) {
     adse *adb = NULL; dbt *bdb = NULL; tt *tdb = NULL; szx *xdb = NULL; zzt *zdb = NULL;
     if (cls == K_ADSE) {
         ac.vsize = vs; ac.budget = budget; ac.seed = (uint64_t)seed * 101ull + 42; ac.sync_every = sync_every;
+        const char *ds_env = getenv("DIGEST_SHARE");
+        if (ds_env) {
+            if (!strcmp(ds_env, "pin")) {
+                ac.digests = true; ac.digest_pin = true; ac.digest_split = false;
+            } else if (!strcmp(ds_env, "shared") || !strcmp(ds_env, "-1")) {
+                ac.digests = true; ac.digest_pin = false; ac.digest_split = false;
+            } else {
+                ac.digests = true; ac.digest_pin = false; ac.digest_split = true;
+                ac.digest_share = atof(ds_env);
+            }
+        }
+        const char *rs_env = getenv("REC_SHARE");
+        if (rs_env && !strcmp(ename, "adse_canon_fix")) {
+            double rs = atof(rs_env);
+            if (rs <= 0.0) { ac.policy = POL_PAGE_ONLY; ac.hot_share = 0.0; }
+            else { ac.policy = POL_FIXED_50_50; ac.hot_share = rs > 0.95 ? 0.95 : rs; }
+        }
+        if (getenv("DIGEST_EVERY") && atoi(getenv("DIGEST_EVERY")) > 0) ac.digests = true;
         adb = adse_open(run, &ac, false);
     } else if (cls == K_BT) {
         bdb = dbt_open(run, vs, budget, true, sync_every, false);
@@ -487,6 +512,9 @@ int main(int argc, char **argv) {
             else zzt_scan(zdb, key, hi, scan_cb_fix, &left);
         }
 
+        if (digest_every && adb && ac.digests && (i + 1) % digest_every == 0) {
+            adse_root_digest(adb, root_dig);
+        }
         if (ckpt_every && (i + 1) % ckpt_every == 0) {
             if (adb) adse_checkpoint(adb);
             else if (bdb) dbt_checkpoint(bdb);
@@ -533,7 +561,12 @@ int main(int argc, char **argv) {
     double meas_io_us = (double)((s1.read_ns_total - s0.read_ns_total) + (s1.write_ns_total - s0.write_ns_total)) / (1e3 * (double)ops);
 
     const char *tmode = is_trace ? (native_tr ? "native" : "scrambled") : "synthetic";
-    bool dram_ok = peak_dram <= (double)budget * 1.02 + 8192.0;
+    bool dram_ok = peak_dram <= (double)budget * 1.01 + 4096.0;
+    double d_rd = (double)(s1.digest_reads - s0.digest_reads) / (double)ops;
+    double d_wr = (double)(s1.digest_writes - s0.digest_writes) / (double)ops;
+    double d_rb = (double)(s1.digest_read_bytes - s0.digest_read_bytes) / (double)ops;
+    double d_wb = (double)(s1.digest_write_bytes - s0.digest_write_bytes) / (double)ops;
+    double tot_io = rd + wr;
 
     printf("%-15s %-22s %4.1f%% s=%d | %8.0f ops/s p99 %7.1f us | rd %.4f (%5.0f B) wr %.4f wal %.0f B | dram %.2f/%.2f MB%s\n",
            ename, wname, bpct, seed, (double)ops / secs, p99, rd, rb, wr, walb,
@@ -578,6 +611,34 @@ int main(int argc, char **argv) {
         fclose(csv);
     }
     if (ts_f) fclose(ts_f);
+
+    if (getenv("WP1_CSV") && adb) {
+        const char *ds_lbl = getenv("DIGEST_SHARE") ? getenv("DIGEST_SHARE") : "shared";
+        const char *rs_lbl = getenv("REC_SHARE") ? getenv("REC_SHARE") : "auto";
+        FILE *wf = fopen(getenv("WP1_CSV"), "a");
+        if (wf) {
+            fseek(wf, 0, SEEK_END);
+            if (ftell(wf) == 0) {
+                fprintf(wf, "engine,workload,seed,n,vsize,budget_pct,digest_every,digest_share,rec_share,"
+                            "ops,ops_per_s,total_io_op,data_reads_op,data_writes_op,"
+                            "digest_reads_op,digest_writes_op,digest_read_bytes_op,digest_write_bytes_op,"
+                            "read_bytes_op,write_bytes_op,wal_bytes_op,peak_dram_bytes,budget_bytes,"
+                            "rec_dram_pct,page_dram_pct,digest_dram_pct,dram_ok\n");
+            }
+            fprintf(wf, "%s,%s,%d,%llu,%u,%.2f,%llu,%s,%s,"
+                        "%llu,%.1f,%.5f,%.5f,%.5f,"
+                        "%.5f,%.5f,%.1f,%.1f,"
+                        "%.1f,%.1f,%.1f,%.0f,%zu,"
+                        "%.2f,%.2f,%.2f,%d\n",
+                    ename, wname, seed, (unsigned long long)n, vs, bpct,
+                    (unsigned long long)digest_every, ds_lbl, rs_lbl,
+                    (unsigned long long)ops, (double)ops / secs, tot_io, rd, wr,
+                    d_rd, d_wr, d_rb, d_wb, rb, wb, walb, peak_dram, budget,
+                    as ? as->rec_dram_pct : 0.0, as ? as->page_dram_pct : 0.0,
+                    as ? as->digest_dram_pct : 0.0, dram_ok ? 1 : 0);
+            fclose(wf);
+        }
+    }
 
     if (adb) adse_crash(adb); else if (bdb) dbt_crash(bdb); else if (tdb) tt_close(tdb);
     else if (xdb) szx_crash(xdb); else zzt_crash(zdb);

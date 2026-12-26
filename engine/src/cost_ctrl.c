@@ -122,25 +122,51 @@ size_t cc_dram_bytes(const cost_ctrl *cc) {
 
 static size_t fixed_overhead(const cost_ctrl *cc) {
     nstore *ns = dt_store(cc->dt);
-    return ns_overhead_bytes(ns) + fe_dram_bytes(cc->fe) + cc_dram_bytes(cc) + 256u;
+    size_t dt_ovh = dt_dram_bytes(cc->dt) > ns_resident_bytes(ns)
+                  ? (dt_dram_bytes(cc->dt) - ns_resident_bytes(ns)) : ns_overhead_bytes(ns);
+    return dt_ovh + fe_dram_bytes(cc->fe) + cc_dram_bytes(cc) + 256u;
 }
 
 void cc_refresh_budget(cost_ctrl *cc) {
     size_t used_side = fixed_overhead(cc) + hi_dram_bytes(cc->hi);
     size_t page_budget = cc->cfg.budget > used_side ? (cc->cfg.budget - used_side) : 0;
     nstore *ns = dt_store(cc->dt);
+    if (cc->cfg.digest_pin) {
+        if (!ns_digest_pin_all(ns)) ns_set_digest_pin_all(ns, true);
+        ns_set_digest_budget(ns, 0, false);
+    } else if (cc->cfg.digest_split) {
+        size_t fixed = fixed_overhead(cc) + ns_pinned_bytes(ns) + CC_MIN_PAGE_BUF;
+        size_t avail = cc->cfg.budget > fixed ? (cc->cfg.budget - fixed) : 0;
+        double ds = cc->cfg.digest_share;
+        if (ds < 0.0) ds = 0.0;
+        if (ds > 0.95) ds = 0.95;
+        size_t d_bud = (size_t)((double)avail * ds);
+        if (d_bud > page_budget) d_bud = page_budget;
+        ns_set_digest_budget(ns, d_bud, true);
+    } else {
+        ns_set_digest_budget(ns, 0, false);
+    }
     ns_set_budget(ns, page_budget);
     /* Update utilization percentages for telemetry */
     if (cc->cfg.budget > 0) {
-        cc->st->rec_dram_pct  = 100.0 * (double)hi_dram_bytes(cc->hi) / (double)cc->cfg.budget;
-        cc->st->page_dram_pct = 100.0 * (double)ns_resident_bytes(ns) / (double)cc->cfg.budget;
+        cc->st->rec_dram_pct    = 100.0 * (double)hi_dram_bytes(cc->hi) / (double)cc->cfg.budget;
+        cc->st->page_dram_pct   = 100.0 * (double)ns_resident_bytes(ns) / (double)cc->cfg.budget;
+        cc->st->digest_dram_pct = 100.0 * (double)ns_digest_resident_bytes(ns) / (double)cc->cfg.budget;
     }
 }
 
 /* Memory that pages and records compete for. */
 static size_t cacheable_bytes(const cost_ctrl *cc) {
     size_t fixed = fixed_overhead(cc) + ns_pinned_bytes(dt_store(cc->dt)) + CC_MIN_PAGE_BUF;
-    return cc->cfg.budget > fixed + NS_BLOCK ? cc->cfg.budget - fixed : NS_BLOCK;
+    size_t avail = cc->cfg.budget > fixed + NS_BLOCK ? cc->cfg.budget - fixed : NS_BLOCK;
+    if (cc->cfg.digest_split && !cc->cfg.digest_pin) {
+        double ds = cc->cfg.digest_share;
+        if (ds < 0.0) ds = 0.0;
+        if (ds > 0.95) ds = 0.95;
+        size_t d_bud = (size_t)((double)avail * ds);
+        avail = avail > d_bud + NS_BLOCK ? (avail - d_bud) : NS_BLOCK;
+    }
+    return avail;
 }
 
 static size_t max_hot_bytes_allowed(const cost_ctrl *cc) {
@@ -148,8 +174,18 @@ static size_t max_hot_bytes_allowed(const cost_ctrl *cc) {
     size_t fixed = fixed_overhead(cc) + ns_pinned_bytes(ns) + CC_MIN_PAGE_BUF;
     if (cc->cfg.budget <= fixed) return 0;
     size_t avail = cc->cfg.budget - fixed;
+    if (cc->cfg.digest_split && !cc->cfg.digest_pin) {
+        double ds = cc->cfg.digest_share;
+        if (ds < 0.0) ds = 0.0;
+        if (ds > 0.95) ds = 0.95;
+        size_t d_bud = (size_t)((double)avail * ds);
+        avail = avail > d_bud ? (avail - d_bud) : 0;
+    }
     if (cc->cfg.policy == POL_PAGE_ONLY) return 0;
-    if (cc->cfg.policy == POL_FIXED_50_50) return (size_t)((double)avail * 0.50);
+    if (cc->cfg.policy == POL_FIXED_50_50) {
+        double s = (cc->cfg.hot_share > 0.0 && cc->cfg.hot_share <= 0.95) ? cc->cfg.hot_share : 0.50;
+        return (size_t)((double)avail * s);
+    }
     if (cc->cfg.policy == POL_DENSITY_KAPPA) {
         double s = cc->cfg.hot_share > 0.0 ? cc->cfg.hot_share : 0.75;
         return (size_t)((double)avail * s);
@@ -650,8 +686,20 @@ void cc_tick(cost_ctrl *cc, uint64_t key, bool is_hot_hit) {
             minisim_decide(cc->ms);
         }
     }
-    /* After the split moves toward pages, hand memory back a few records at a time. */
-    if ((cc->ms || cc->gh) && hi_dram_bytes(cc->hi) > max_hot_bytes_allowed(cc) + 192u * hi_bytes_per_rec(cc->hi)) {
+    /* Hard DRAM budget guard for ALL policies (prevents overshoot when inserts
+     * grow nstore's mapping table or pinned inner nodes, e.g., on YCSB-D). */
+    size_t hard_side = fixed_overhead(cc) + hi_dram_bytes(cc->hi)
+                     + ns_pinned_bytes(dt_store(cc->dt)) + CC_MIN_PAGE_BUF;
+    if (hard_side > cc->cfg.budget) {
+        for (int i = 0; i < 64 && hi_count(cc->hi); i++) {
+            hot_handle v = pick_weakest_hot(cc, NULL, NULL);
+            if (!v || !cc_evict_handle(cc, v, true)) break;
+        }
+        hot_hash_compact(cc->hi, on_moved, cc);
+        if (cc->hi->vt->shrink_if_needed) cc->hi->vt->shrink_if_needed(cc->hi);
+        cc_refresh_budget(cc);
+    } else if ((cc->ms || cc->gh) && hi_dram_bytes(cc->hi) > max_hot_bytes_allowed(cc) + 192u * hi_bytes_per_rec(cc->hi)) {
+        /* After the split moves toward pages, hand memory back a few records at a time. */
         for (int i = 0; i < 4 && hi_count(cc->hi); i++) {
             hot_handle v = pick_weakest_hot(cc, NULL, NULL);
             if (!v || !cc_evict_handle(cc, v, true)) break;

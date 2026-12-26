@@ -272,8 +272,9 @@ static void side_write(cbt *t, nid_t inner, const nid_t *ids, const uint8_t *d, 
     void *x = ns_fix_w(t->ns, inner, 3), *s; nid_t sd = H(x)->side; uint32_t b = (uint32_t)side_bytes(n);
     if (!sd) {
         sd = ns_alloc(t->ns, b, &s); H(x)->side = sd; ns_dirty(t->ns, inner);
+        ns_set_digest_class(t->ns, sd, true);
         grow_state(t); t->st[sd] = 0xFF;
-    } else { s = ns_fix(t->ns, sd); if (ns_bytes(t->ns, sd) != b) s = ns_resize(t->ns, sd, b); }
+    } else { ns_set_digest_class(t->ns, sd, true); s = ns_fix(t->ns, sd); if (ns_bytes(t->ns, sd) != b) s = ns_resize(t->ns, sd, b); }
     uint32_t nn = (uint32_t)n;
     memcpy(s, &nn, 4); memcpy((uint8_t *)s + 4, ids, (size_t)n * 4); memcpy((uint8_t *)s + 4 + (size_t)n * 4, d, (size_t)n * CBT_DIGEST);
     ns_dirty(t->ns, sd);
@@ -662,6 +663,7 @@ static bool rehash(cbt *t, nid_t id, int lvl, uint8_t out[CBT_DIGEST]) {
     } else {
         if (!nd) { nd = (uint8_t *)xm((size_t)n * CBT_DIGEST); got = (bool *)calloc((size_t)n, 1); if (!got) abort(); }
         nid_t sd = H(x)->side;
+        if (sd) ns_set_digest_class(t->ns, sd, true);
         const uint8_t *s = sd ? (const uint8_t *)ns_fix(t->ns, sd) : NULL;
         if (s) t->s.side_reads++;
         for (int i = 0; i < n; i++) if (!got[i]) {

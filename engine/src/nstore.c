@@ -130,7 +130,7 @@ static uint32_t crc32(const void *p, size_t n) {
 
 /* ---------------- state ---------------- */
 
-enum { F_LIVE = 1, F_DIRTY = 2, F_HOT = 4, F_FREED = 16 };
+enum { F_LIVE = 1, F_DIRTY = 2, F_HOT = 4, F_DIGEST = 8, F_FREED = 16 };
 /* GCLOCK (Nicola et al. 1992): a 3-bit reference count in flags bits 5..7.
  * A hit refills it to the caller's weight; the hand decrements it. */
 #define REF_SHIFT 5
@@ -161,8 +161,11 @@ struct nstore {
     ns_entry *e; uint16_t *pinc; size_t ne, cap_e;          /* ids 1..ne-1                   */
     u64vec free_ids;
     uint32_t *ring; size_t nring, cap_ring, hand;
+    uint32_t *dring; size_t ndring, cap_dring, dhand; /* separate ring when d_split_on */
     nid_t *oppins; size_t noppins, cap_oppins;
     size_t budget, resident, pinned;
+    size_t d_budget, d_resident;
+    bool   d_split_on, d_pin_all;
     /* allocator */
     u64vec freel[NCLASS];                    /* free extents by size          */
     u64vec bigfree;                          /* (blk << 16) | nblk, nblk>=NCLASS */
@@ -224,6 +227,16 @@ static void ext_free(nstore *s, uint64_t blk, uint32_t nblk) {
 /* ---------------- residency ---------------- */
 
 static void ring_add(nstore *s, nid_t id) {
+    if (s->d_split_on && (s->e[id].flags & F_DIGEST)) {
+        if (s->ndring == s->cap_dring) {
+            s->cap_dring = s->cap_dring ? 2 * s->cap_dring : 256;
+            s->dring = (uint32_t *)realloc(s->dring, s->cap_dring * sizeof *s->dring);
+            if (!s->dring) die("realloc");
+        }
+        s->e[id].ring = (uint32_t)s->ndring;
+        s->dring[s->ndring++] = id;
+        return;
+    }
     if (s->nring == s->cap_ring) {
         s->cap_ring = s->cap_ring ? 2 * s->cap_ring : 1024;
         s->ring = (uint32_t *)realloc(s->ring, s->cap_ring * sizeof *s->ring);
@@ -235,6 +248,14 @@ static void ring_add(nstore *s, nid_t id) {
 static void ring_del(nstore *s, nid_t id) {
     uint32_t i = s->e[id].ring;
     if (i == NS_RING_NONE) return;
+    if (s->d_split_on && (s->e[id].flags & F_DIGEST)) {
+        nid_t last = s->dring[--s->ndring];
+        s->dring[i] = last;
+        s->e[last].ring = i;
+        s->e[id].ring = NS_RING_NONE;
+        if (s->dhand >= s->ndring) s->dhand = 0;
+        return;
+    }
     nid_t last = s->ring[--s->nring];
     s->ring[i] = last;
     s->e[last].ring = i;
@@ -296,6 +317,7 @@ static void write_node(nstore *s, nid_t id) {
     record_io_sample(s, true, len, plat_now_ns() - t0);
     s->st.writes++;
     s->st.write_bytes += len;
+    if (x->flags & F_DIGEST) { s->st.digest_writes++; s->st.digest_write_bytes += len; }
     x->flags &= (uint8_t)~F_DIRTY;
 }
 
@@ -317,26 +339,53 @@ static void read_node(nstore *s, nid_t id) {
     if (!x->buf) die("malloc");
     memcpy(x->buf, b + sizeof h, x->bytes);
     s->resident += x->bytes;
+    if (x->flags & F_DIGEST) s->d_resident += x->bytes;
     s->st.reads++;
     s->st.read_bytes += len;
+    if (x->flags & F_DIGEST) { s->st.digest_reads++; s->st.digest_read_bytes += len; }
 }
 
 static void evict_one(nstore *s, nid_t id) {
     ns_entry *x = &s->e[id];
     if (x->flags & F_DIRTY) { write_node(s, id); s->st.dirty_evictions++; }
-    if (s->evict_hook && x->buf) {
+    if (s->evict_hook && x->buf && !(x->flags & F_DIGEST)) {
         s->evict_hook(s->evict_hook_ctx, id, x->buf, x->bytes);
         s->st.evict_hook_calls++;
     }
     free(x->buf);
     x->buf = NULL;
     s->resident -= x->bytes;
+    if (x->flags & F_DIGEST) s->d_resident -= x->bytes;
     ring_del(s, id);
     s->st.evictions++;
 }
 
-/* CLOCK over the unpinned resident ring until resident <= budget */
+/* CLOCK over the unpinned resident ring(s) until resident <= budget */
 static void make_room(nstore *s) {
+    if (s->d_split_on) {
+        size_t dguard = 9 * s->ndring + 2;
+        while (s->d_resident > s->d_budget && s->ndring && dguard--) {
+            if (s->dhand >= s->ndring) s->dhand = 0;
+            nid_t id = s->dring[s->dhand];
+            ns_entry *x = &s->e[id];
+            if (s->pinc[id]) { s->dhand++; continue; }
+            unsigned r = ref_get(x);
+            if (r) { ref_set(x, r - 1); s->dhand++; continue; }
+            evict_one(s, id);
+        }
+        size_t data_budget = s->budget > s->d_budget ? (s->budget - s->d_budget) : 0;
+        size_t guard = 9 * s->nring + 2;
+        while ((s->resident - s->d_resident) > data_budget && s->nring && guard--) {
+            if (s->hand >= s->nring) s->hand = 0;
+            nid_t id = s->ring[s->hand];
+            ns_entry *x = &s->e[id];
+            if (s->pinc[id]) { s->hand++; continue; }
+            unsigned r = ref_get(x);
+            if (r) { ref_set(x, r - 1); s->hand++; continue; }
+            evict_one(s, id);
+        }
+        return;
+    }
     size_t guard = 9 * s->nring + 2;
     while (s->resident > s->budget && s->nring && guard--) {
         if (s->hand >= s->nring) s->hand = 0;
@@ -430,6 +479,7 @@ void *ns_resize(nstore *s, nid_t id, uint32_t bytes) {
     if (bytes > x->bytes) memset((char *)nb + x->bytes, 0, bytes - x->bytes);
     s->resident += bytes;
     s->resident -= x->bytes;
+    if (x->flags & F_DIGEST) { s->d_resident += bytes; s->d_resident -= x->bytes; }
     if (x->flags & F_HOT) { s->pinned += bytes; s->pinned -= x->bytes; }
     x->buf = nb;
     x->bytes = bytes;
@@ -444,6 +494,7 @@ void ns_free(nstore *s, nid_t id) {
         free(x->buf);
         x->buf = NULL;
         s->resident -= x->bytes;
+        if (x->flags & F_DIGEST) s->d_resident -= x->bytes;
         if (x->flags & F_HOT) s->pinned -= x->bytes;
     }
     ring_del(s, id);
@@ -649,7 +700,7 @@ nstore *ns_open(const char *path, size_t budget, bool create,
 void ns_close(nstore *s) {
     if (!s) return;
     for (size_t id = 1; id < s->ne; id++) free(s->e[id].buf);
-    free(s->e); free(s->pinc); free(s->ring); free(s->oppins); free(s->free_ids.v);
+    free(s->e); free(s->pinc); free(s->ring); free(s->dring); free(s->oppins); free(s->free_ids.v);
     for (int i = 0; i < NCLASS; i++) free(s->freel[i].v);
     free(s->bigfree.v);
     if (s->stage) a_free(s->stage);
@@ -660,6 +711,50 @@ void ns_close(nstore *s) {
 /* ---------------- accounting ---------------- */
 
 void ns_set_budget(nstore *s, size_t budget) { s->budget = budget; make_room(s); }
+void ns_set_digest_class(nstore *s, nid_t id, bool on) {
+    if (!id || id >= s->ne) return;
+    ns_entry *x = &s->e[id];
+    bool was = (x->flags & F_DIGEST) != 0;
+    if (was == on) return;
+    bool in_ring = x->buf && !(x->flags & F_HOT);
+    if (in_ring) ring_del(s, id);
+    if (on) {
+        x->flags |= F_DIGEST;
+        if (x->buf) s->d_resident += x->bytes;
+    } else {
+        x->flags &= (uint8_t)~F_DIGEST;
+        if (x->buf) s->d_resident -= x->bytes;
+    }
+    if (in_ring) ring_add(s, id);
+    if (on && s->d_pin_all) ns_set_resident(s, id, true);
+    make_room(s);
+}
+void ns_set_digest_budget(nstore *s, size_t d_budget, bool split_on) {
+    if (s->d_split_on != split_on) {
+        /* Migrate resident digest entries between ring and dring. */
+        for (size_t id = 1; id < s->ne; id++) {
+            ns_entry *x = &s->e[id];
+            if ((x->flags & F_DIGEST) && x->buf && !(x->flags & F_HOT)) {
+                ring_del(s, (nid_t)id);
+                s->d_split_on = split_on;
+                ring_add(s, (nid_t)id);
+                s->d_split_on = !split_on;
+            }
+        }
+        s->d_split_on = split_on;
+    }
+    s->d_budget = d_budget;
+    make_room(s);
+}
+void ns_set_digest_pin_all(nstore *s, bool on) {
+    s->d_pin_all = on;
+    for (size_t id = 1; id < s->ne; id++) {
+        if ((s->e[id].flags & F_LIVE) && (s->e[id].flags & F_DIGEST))
+            ns_set_resident(s, (nid_t)id, on);
+    }
+}
+bool   ns_digest_pin_all(const nstore *s) { return s->d_pin_all; }
+size_t ns_digest_resident_bytes(const nstore *s) { return s->d_resident; }
 size_t ns_resident_bytes(const nstore *s) { return s->resident; }
 size_t ns_pinned_bytes(const nstore *s) { return s->pinned; }
 size_t ns_overhead_bytes(const nstore *s) { return s->ne * (sizeof(ns_entry) + sizeof(uint16_t)); }

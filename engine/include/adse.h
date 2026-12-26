@@ -44,6 +44,9 @@ typedef struct {
     bool        digests;        /* for DT_CANON / DT_PROLLY */
     double      kappa;          /* for POL_DENSITY_KAPPA (default 8.0) */
     double      hot_share;      /* cap for static policies (default 0.5 / 0.85) */
+    bool        digest_split;   /* WP1: true = enforce separate digest_share cap */
+    double      digest_share;   /* WP1: 0..1 share of cacheable DRAM for digest pages */
+    bool        digest_pin;     /* WP1: pin all digest sidecar pages in DRAM */
     bool        ackey_rule;     /* POL_GHOST: AC-Key step rule instead of ARC */
     double      half_life;      /* 0 = auto */
     /* Optional device I/O profile override (all > 0 to enable override) */
@@ -63,6 +66,7 @@ typedef struct {
     double   lambda_cur;              /* current shadow memory price (us/op/byte) */
     double   rec_dram_pct;
     double   page_dram_pct;
+    double   digest_dram_pct;
     double   pred_io_us_per_op;
     uint64_t epoch_len_cur;
     uint64_t decay_switches;

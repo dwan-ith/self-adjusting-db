@@ -324,6 +324,8 @@ bool zzt_get(zzt *db, uint64_t key, void *out) {
     return found;
 }
 
+static void zzt_enforce_budget(zzt *db);
+
 void zzt_put(zzt *db, uint64_t key, const void *val) {
     db->st.puts++;
     /* Log BEFORE mutating hot or cold tier for strict WAL durability parity. */
@@ -338,6 +340,7 @@ void zzt_put(zzt *db, uint64_t key, const void *val) {
     }
     /* Write to cold dbt, and if hot enough, also cache clean copy in Zip-Zip tier */
     dbt_put(db->cold, key, val);
+    if ((db->st.puts & 63u) == 0) zzt_enforce_budget(db);
     if (!db->replaying && freq >= 2) {
         maybe_admit(db, key, val, false, freq);
     }
@@ -381,6 +384,54 @@ size_t zzt_dram_bytes(const zzt *db) {
                      + db->hot_cap * ((size_t)db->vs + 5u)
                      + db->sk_bytes;
     return dbt_dram_bytes(db->cold) + hot_alloc;
+}
+
+static size_t zzt_hot_alloc_bytes(const zzt *db) {
+    return (size_t)db->hot.cap * sizeof(zzf_node)
+         + db->hot_cap * ((size_t)db->vs + 5u)
+         + db->sk_bytes;
+}
+
+static void zzt_shrink_hot(zzt *db, size_t new_cap) {
+    if (new_cap >= db->hot_cap) return;
+    /* Flush dirty hot records first, then rebuild the hot tier with new_cap. */
+    flush_dirty_hot(db);
+    zzf_destroy(&db->hot);
+    zzf_init(&db->hot, ZZF_LEARNED, new_cap ? new_cap : 16, db->rng,
+             (double)(new_cap ? new_cap : 64) * 4.0);
+    db->hot_cap = new_cap;
+    size_t alloc_cap = new_cap ? new_cap : 1;
+    free(db->vals); free(db->dirty); free(db->free_slots);
+    db->vals = (uint8_t *)calloc(alloc_cap, (size_t)db->vs);
+    db->dirty = (uint8_t *)calloc(alloc_cap, 1);
+    db->free_slots = (uint32_t *)malloc(alloc_cap * sizeof(uint32_t));
+    if (!db->vals || !db->dirty || !db->free_slots) abort();
+    for (size_t i = 0; i < new_cap; i++)
+        db->free_slots[i] = (uint32_t)(new_cap - 1 - i);
+    db->free_top = new_cap;
+}
+
+static void zzt_enforce_budget(zzt *db) {
+    size_t hot_alloc = zzt_hot_alloc_bytes(db);
+    if (dbt_dram_bytes(db->cold) + hot_alloc <= db->total_budget) return;
+    /* 1. Try evicting unpinned cold pages first. */
+    size_t cold_budget = db->total_budget > hot_alloc ? (db->total_budget - hot_alloc) : 0;
+    dbt_set_budget(db->cold, cold_budget);
+    if (dbt_dram_bytes(db->cold) + hot_alloc <= db->total_budget) return;
+    /* 2. Pinned inner nodes + nstore overhead grew: shrink hot tier strictly to fit. */
+    nstore *ns = dbt_store(db->cold);
+    size_t floor_cold = ns_pinned_bytes(ns) + ns_overhead_bytes(ns) + 16384u;
+    size_t avail = db->total_budget > (floor_cold + db->sk_bytes)
+                 ? (db->total_budget - floor_cold - db->sk_bytes) : 0;
+    size_t per_rec = 2u * sizeof(zzf_node) + (size_t)db->vs + 5u;
+    size_t new_cap = avail / per_rec;
+    if (new_cap < db->hot_cap) {
+        size_t target = new_cap > 0 ? (new_cap * 95u / 100u) : 0;
+        zzt_shrink_hot(db, target);
+        hot_alloc = zzt_hot_alloc_bytes(db);
+        cold_budget = db->total_budget > hot_alloc ? (db->total_budget - hot_alloc) : 0;
+        dbt_set_budget(db->cold, cold_budget);
+    }
 }
 
 nstore *zzt_store(zzt *db) { return dbt_store(db->cold); }
