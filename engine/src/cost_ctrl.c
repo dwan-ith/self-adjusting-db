@@ -122,13 +122,30 @@ size_t cc_dram_bytes(const cost_ctrl *cc) {
 
 static size_t fixed_overhead(const cost_ctrl *cc) {
     nstore *ns = dt_store(cc->dt);
-    return ns_overhead_bytes(ns) + fe_dram_bytes(cc->fe) + cc_dram_bytes(cc) + 256u;
+    size_t dt_tot = dt_dram_bytes(cc->dt);
+    size_t ns_res = ns_resident_bytes(ns);
+    size_t dt_side = dt_tot > ns_res ? (dt_tot - ns_res) : ns_overhead_bytes(ns);
+    return dt_side + fe_dram_bytes(cc->fe) + cc_dram_bytes(cc) + 256u + cc->cfg.vsize;
+}
+
+static size_t raw_cacheable_bytes(const cost_ctrl *cc) {
+    size_t fixed = fixed_overhead(cc) + ns_pinned_bytes(dt_store(cc->dt)) + CC_MIN_PAGE_BUF;
+    return cc->cfg.budget > fixed + NS_BLOCK ? cc->cfg.budget - fixed : NS_BLOCK;
+}
+
+static size_t digest_budget_bytes(const cost_ctrl *cc) {
+    if (!cc->cfg.digest_split) return 0;
+    double ds = (cc->cfg.three_way && cc->ms) ? minisim_current(cc->ms).dig_share : cc->cfg.digest_share;
+    if (ds < 0.0) ds = 0.0;
+    if (ds > 0.90) ds = 0.90;
+    return (size_t)((double)raw_cacheable_bytes(cc) * ds);
 }
 
 void cc_refresh_budget(cost_ctrl *cc) {
     size_t used_side = fixed_overhead(cc) + hi_dram_bytes(cc->hi);
     size_t page_budget = cc->cfg.budget > used_side ? (cc->cfg.budget - used_side) : 0;
     nstore *ns = dt_store(cc->dt);
+    if (cc->cfg.digest_split) ns_set_digest_budget(ns, digest_budget_bytes(cc));
     ns_set_budget(ns, page_budget);
     /* Update utilization percentages for telemetry */
     if (cc->cfg.budget > 0) {
@@ -137,19 +154,26 @@ void cc_refresh_budget(cost_ctrl *cc) {
     }
 }
 
-/* Memory that pages and records compete for. */
+/* Memory that pages and records compete for (excludes any reserved digest share). */
 static size_t cacheable_bytes(const cost_ctrl *cc) {
-    size_t fixed = fixed_overhead(cc) + ns_pinned_bytes(dt_store(cc->dt)) + CC_MIN_PAGE_BUF;
-    return cc->cfg.budget > fixed + NS_BLOCK ? cc->cfg.budget - fixed : NS_BLOCK;
+    size_t raw = raw_cacheable_bytes(cc);
+    size_t dig = digest_budget_bytes(cc);
+    return raw > dig + NS_BLOCK ? raw - dig : NS_BLOCK;
 }
 
 static size_t max_hot_bytes_allowed(const cost_ctrl *cc) {
     nstore *ns = dt_store(cc->dt);
     size_t fixed = fixed_overhead(cc) + ns_pinned_bytes(ns) + CC_MIN_PAGE_BUF;
     if (cc->cfg.budget <= fixed) return 0;
-    size_t avail = cc->cfg.budget - fixed;
+    size_t raw_avail = cc->cfg.budget - fixed;
+    size_t dig = digest_budget_bytes(cc);
+    size_t avail = raw_avail > dig ? (raw_avail - dig) : 0;
     if (cc->cfg.policy == POL_PAGE_ONLY) return 0;
-    if (cc->cfg.policy == POL_FIXED_50_50) return (size_t)((double)avail * 0.50);
+    if (cc->cfg.policy == POL_FIXED_50_50) {
+        double s = cc->cfg.hot_share > 0.0 ? cc->cfg.hot_share : 0.50;
+        if (s > 0.95) s = 0.95;
+        return (size_t)((double)avail * s);
+    }
     if (cc->cfg.policy == POL_DENSITY_KAPPA) {
         double s = cc->cfg.hot_share > 0.0 ? cc->cfg.hot_share : 0.75;
         return (size_t)((double)avail * s);
@@ -642,12 +666,13 @@ void cc_tick(cost_ctrl *cc, uint64_t key, bool is_hot_hit) {
         cc->ctrl_ops = 0;
         update_shadow_price(cc);
         if (cc->ms) {
-            size_t now = cacheable_bytes(cc), was = minisim_cacheable(cc->ms);
+            size_t now = cc->cfg.three_way ? raw_cacheable_bytes(cc) : cacheable_bytes(cc);
+            size_t was = minisim_cacheable(cc->ms);
             if (now + now / 16u < was || was + was / 16u < now) {
                 cc->ms = minisim_resize(cc->ms, now, (size_t)hi_bytes_per_rec(cc->hi), cc->cfg.budget / 50);
                 cc_refresh_budget(cc);
             }
-            minisim_decide(cc->ms);
+            if (minisim_decide(cc->ms)) cc_refresh_budget(cc);
         }
     }
     /* After the split moves toward pages, hand memory back a few records at a time. */
@@ -660,6 +685,26 @@ void cc_tick(cost_ctrl *cc, uint64_t key, bool is_hot_hit) {
             hot_hash_compact(cc->hi, on_moved, cc);
             if (cc->hi->vt->shrink_if_needed) cc->hi->vt->shrink_if_needed(cc->hi);
             cc_refresh_budget(cc);
+        }
+    }
+    /* Hard DRAM budget guard for all policies (handles metadata growth during insert workloads). */
+    if (cc->cfg.policy != POL_PAGE_ONLY && hi_count(cc->hi) > 0) {
+        nstore *ns = dt_store(cc->dt);
+        size_t total_need = fixed_overhead(cc) + hi_dram_bytes(cc->hi) + ns_pinned_bytes(ns) + CC_MIN_PAGE_BUF;
+        bool over_hard = total_need > cc->cfg.budget;
+        bool over_static = !(cc->ms || cc->gh)
+                           && hi_dram_bytes(cc->hi) > max_hot_bytes_allowed(cc) + 64u * hi_bytes_per_rec(cc->hi);
+        if (over_hard || over_static) {
+            int n_ev = over_hard ? 16 : 4;
+            for (int i = 0; i < n_ev && hi_count(cc->hi); i++) {
+                hot_handle v = pick_weakest_hot(cc, NULL, NULL);
+                if (!v || !cc_evict_handle(cc, v, true)) break;
+            }
+            if ((cc->ctrl_ops & 63u) == 0) {
+                hot_hash_compact(cc->hi, on_moved, cc);
+                if (cc->hi->vt->shrink_if_needed) cc->hi->vt->shrink_if_needed(cc->hi);
+                cc_refresh_budget(cc);
+            }
         }
     }
 }
@@ -705,6 +750,11 @@ void cc_flush_dirty(cost_ctrl *cc) {
 
 /* ---------------- lifecycle & validation ---------------- */
 
+static void cc_on_digest_hook(void *ctx, nid_t sd, uint32_t bytes, bool is_write) {
+    cost_ctrl *cc = (cost_ctrl *)ctx;
+    if (cc->ms) minisim_digest_access(cc->ms, sd, bytes, is_write);
+}
+
 cost_ctrl *cc_create(const adse_config *cfg, disk_tree *dt, hot_index *hi, freq_est *fe,
                      adse_stats *stats) {
     cost_ctrl *cc = (cost_ctrl *)calloc(1, sizeof *cc);
@@ -738,12 +788,13 @@ cost_ctrl *cc_create(const adse_config *cfg, disk_tree *dt, hot_index *hi, freq_
                                                          cfg->ackey_rule);
     if (cfg->policy == POL_MINISIM) {
         nstore *ns = dt_store(dt);
-        size_t avail = cacheable_bytes(cc);
+        size_t avail = cfg->three_way ? raw_cacheable_bytes(cc) : cacheable_bytes(cc);
         /* Device costs are read once here: decisions never depend on live timings. */
         double ar, br, aw, bw;
         ns_get_device_model(ns, &ar, &br, &aw, &bw);
-        cc->ms = minisim_create(avail, (size_t)hi_bytes_per_rec(hi), cfg->budget / 50,
-                                ar + NS_BLOCK / br, aw + NS_BLOCK / bw, cc->rng);
+        cc->ms = minisim_create_ex(avail, (size_t)hi_bytes_per_rec(hi), cfg->budget / 50,
+                                   ar + NS_BLOCK / br, aw + NS_BLOCK / bw, cc->rng, cfg->three_way);
+        if (cfg->three_way) dt_set_digest_hook(dt, cc_on_digest_hook, cc);
     }
     cc_refresh_budget(cc);
     return cc;
@@ -751,7 +802,10 @@ cost_ctrl *cc_create(const adse_config *cfg, disk_tree *dt, hot_index *hi, freq_
 
 void cc_destroy(cost_ctrl *cc) {
     if (!cc) return;
-    if (cc->dt && dt_store(cc->dt)) ns_set_evict_hook(dt_store(cc->dt), NULL, NULL);
+    if (cc->dt) {
+        dt_set_digest_hook(cc->dt, NULL, NULL);
+        if (dt_store(cc->dt)) ns_set_evict_hook(dt_store(cc->dt), NULL, NULL);
+    }
     minisim_destroy(cc->ms);
     ghost_destroy(cc->gh);
     free(cc->tmp_val);
@@ -762,9 +816,13 @@ void cc_destroy(cost_ctrl *cc) {
 void cc_print_sim(const cost_ctrl *cc) {
     if (!cc->ms) return;
     printf("    sim 1/%u, %llu switches:", 1u << minisim_shift(cc->ms), (unsigned long long)minisim_switches(cc->ms));
-    for (unsigned p = 0; p < MS_NPOL; p++) {
+    unsigned np = minisim_npol(cc->ms);
+    for (unsigned p = 0; p < np; p++) {
         ms_policy q; double c = minisim_cost(cc->ms, p, &q);
-        printf(" %.2f%s=%.2f", q.share, q.gate ? "g" : "", c);
+        if (q.dig_share > 0.0 || np > MS_NPOL)
+            printf(" (r=%.2f%s,d=%.2f)=%.2f", q.share, q.gate ? "g" : "", q.dig_share, c);
+        else
+            printf(" %.2f%s=%.2f", q.share, q.gate ? "g" : "", c);
     }
     printf("\n");
 }

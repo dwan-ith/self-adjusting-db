@@ -70,7 +70,7 @@ fn main() {
     let data_bytes = (n as f64) * (8.0 + vsize as f64);
     let budget = ((data_bytes * budget_pct / 100.0) as usize).max(256 * 1024);
 
-    let db_path = format!("/tmp/bftree_run_s{}.db", seed);
+    let db_path = format!("/var/tmp/bftree_run_s{}.db", seed);
     let _ = std::fs::remove_file(&db_path);
     let mut cfg = Config::new(&db_path, budget);
     cfg.cb_min_record_size(vsize.max(32));
@@ -122,7 +122,7 @@ fn main() {
                 let lim = scan_lens[i] as usize;
                 if let Ok(mut it) = tree.scan_with_count(&kb, lim, bf_tree::ScanReturnField::KeyAndValue) {
                     let mut c = 0;
-                    while c < lim && it.next().is_some() {
+                    while c < lim && it.next(&mut out_buf).is_some() {
                         c += 1;
                     }
                 }

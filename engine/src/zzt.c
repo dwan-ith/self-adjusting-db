@@ -191,7 +191,7 @@ zzt *zzt_open(const char *path, uint32_t vsize, size_t budget, double hot_share,
     size_t hot_alloc = (size_t)db->hot.cap * sizeof(zzf_node)
                      + db->hot_cap * ((size_t)vsize + 5u)
                      + db->sk_bytes;
-    size_t cold_budget = (budget > hot_alloc + 65536) ? (budget - hot_alloc) : 65536;
+    size_t cold_budget = (budget > hot_alloc) ? (budget - hot_alloc) : 0;
     dbt_set_budget(db->cold, cold_budget);
 
     if (use_wal) {
@@ -324,6 +324,14 @@ bool zzt_get(zzt *db, uint64_t key, void *out) {
     return found;
 }
 
+static void zzt_refresh_budget(zzt *db) {
+    size_t hot_alloc = (size_t)db->hot.cap * sizeof(zzf_node)
+                     + db->hot_cap * ((size_t)db->vs + 5u)
+                     + db->sk_bytes;
+    size_t cold_budget = (db->total_budget > hot_alloc) ? (db->total_budget - hot_alloc) : 0;
+    dbt_set_budget(db->cold, cold_budget);
+}
+
 void zzt_put(zzt *db, uint64_t key, const void *val) {
     db->st.puts++;
     /* Log BEFORE mutating hot or cold tier for strict WAL durability parity. */
@@ -338,6 +346,7 @@ void zzt_put(zzt *db, uint64_t key, const void *val) {
     }
     /* Write to cold dbt, and if hot enough, also cache clean copy in Zip-Zip tier */
     dbt_put(db->cold, key, val);
+    if (((db->st.puts + db->st.dels) & 255u) == 0) zzt_refresh_budget(db);
     if (!db->replaying && freq >= 2) {
         maybe_admit(db, key, val, false, freq);
     }
@@ -352,7 +361,9 @@ bool zzt_del(zzt *db, uint64_t key) {
         db->dirty[slot] = 0;
         db->free_slots[db->free_top++] = slot;
     }
-    return dbt_del(db->cold, key);
+    bool ok = dbt_del(db->cold, key);
+    if (((db->st.puts + db->st.dels) & 255u) == 0) zzt_refresh_budget(db);
+    return ok;
 }
 
 typedef struct {

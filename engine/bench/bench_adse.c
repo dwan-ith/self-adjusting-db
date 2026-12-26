@@ -275,21 +275,37 @@ static bool parse_engine(const char *name, eng_class *cls, adse_config *ac) {
     ac->pin_inner = true;
     ac->use_wal = true;
     ac->kappa = 8.0;
-    ac->hot_share = 0.75;
+    ac->hot_share = 0.0;
     apply_dev_profile(ac);
+    bool want_dig = (getenv("DIGEST") && atoi(getenv("DIGEST")) > 0)
+                 || (getenv("DIGEST_EVERY") && strtoull(getenv("DIGEST_EVERY"), NULL, 10) > 0);
+    if (getenv("DIGEST_SHARE")) {
+        ac->digest_split = true;
+        ac->digest_share = atof(getenv("DIGEST_SHARE"));
+    }
+    if (getenv("HOT_SHARE")) {
+        ac->hot_share = atof(getenv("HOT_SHARE"));
+    }
 
-    if (!strcmp(name, "adse_cost"))       { *cls = K_ADSE; ac->disk_tree = DT_BTREE; ac->policy = POL_COST_MODEL; return true; }
-    if (!strcmp(name, "adse_cost_adapt")) { *cls = K_ADSE; ac->disk_tree = DT_BTREE; ac->policy = POL_COST_MODEL_ADAPT; return true; }
-    if (!strcmp(name, "adse_canon"))      { *cls = K_ADSE; ac->disk_tree = DT_CANON; ac->policy = POL_COST_MODEL; ac->digests = getenv("DIGEST") && atoi(getenv("DIGEST")) > 0; return true; }
-    if (!strcmp(name, "adse_szx"))        { *cls = K_ADSE; ac->disk_tree = DT_SZX;   ac->policy = POL_COST_MODEL; return true; }
-    if (!strcmp(name, "adse_page"))       { *cls = K_ADSE; ac->disk_tree = DT_BTREE; ac->policy = POL_PAGE_ONLY; return true; }
-    if (!strcmp(name, "adse_rec"))        { *cls = K_ADSE; ac->disk_tree = DT_BTREE; ac->policy = POL_RECORD_ONLY; return true; }
-    if (!strcmp(name, "adse_5050"))       { *cls = K_ADSE; ac->disk_tree = DT_BTREE; ac->policy = POL_FIXED_50_50; return true; }
-    if (!strcmp(name, "adse_kappa"))      { *cls = K_ADSE; ac->disk_tree = DT_BTREE; ac->policy = POL_DENSITY_KAPPA; return true; }
-    if (!strcmp(name, "adse_sim"))        { *cls = K_ADSE; ac->disk_tree = DT_BTREE; ac->policy = POL_MINISIM; return true; }
-    if (!strcmp(name, "adse_ghost"))      { *cls = K_ADSE; ac->disk_tree = DT_BTREE; ac->policy = POL_GHOST; return true; }
-    if (!strcmp(name, "adse_ackey"))      { *cls = K_ADSE; ac->disk_tree = DT_BTREE; ac->policy = POL_GHOST; ac->ackey_rule = true; return true; }
-    if (!strcmp(name, "adse_simcanon"))   { *cls = K_ADSE; ac->disk_tree = DT_CANON; ac->policy = POL_MINISIM; return true; }
+    if (!strcmp(name, "adse_cost"))        { *cls = K_ADSE; ac->disk_tree = DT_BTREE; ac->policy = POL_COST_MODEL; return true; }
+    if (!strcmp(name, "adse_cost_adapt"))  { *cls = K_ADSE; ac->disk_tree = DT_BTREE; ac->policy = POL_COST_MODEL_ADAPT; return true; }
+    if (!strcmp(name, "adse_canon"))       { *cls = K_ADSE; ac->disk_tree = DT_CANON; ac->policy = POL_COST_MODEL; ac->digests = want_dig; return true; }
+    if (!strcmp(name, "adse_canon_page"))  { *cls = K_ADSE; ac->disk_tree = DT_CANON; ac->policy = POL_PAGE_ONLY; ac->digests = want_dig; return true; }
+    if (!strcmp(name, "adse_canon_rec"))   { *cls = K_ADSE; ac->disk_tree = DT_CANON; ac->policy = POL_RECORD_ONLY; ac->digests = want_dig; return true; }
+    if (!strcmp(name, "adse_canon_split")) { *cls = K_ADSE; ac->disk_tree = DT_CANON; ac->policy = POL_FIXED_50_50; ac->digests = want_dig; return true; }
+    if (!strcmp(name, "adse_szx"))         { *cls = K_ADSE; ac->disk_tree = DT_SZX;   ac->policy = POL_COST_MODEL; return true; }
+    if (!strcmp(name, "adse_page"))        { *cls = K_ADSE; ac->disk_tree = DT_BTREE; ac->policy = POL_PAGE_ONLY; return true; }
+    if (!strcmp(name, "adse_rec"))         { *cls = K_ADSE; ac->disk_tree = DT_BTREE; ac->policy = POL_RECORD_ONLY; return true; }
+    if (!strcmp(name, "adse_5050"))        { *cls = K_ADSE; ac->disk_tree = DT_BTREE; ac->policy = POL_FIXED_50_50; return true; }
+    if (!strcmp(name, "adse_kappa"))       { *cls = K_ADSE; ac->disk_tree = DT_BTREE; ac->policy = POL_DENSITY_KAPPA; return true; }
+    if (!strcmp(name, "adse_sim"))         { *cls = K_ADSE; ac->disk_tree = DT_BTREE; ac->policy = POL_MINISIM; return true; }
+    if (!strcmp(name, "adse_ghost"))       { *cls = K_ADSE; ac->disk_tree = DT_BTREE; ac->policy = POL_GHOST; return true; }
+    if (!strcmp(name, "adse_ackey"))       { *cls = K_ADSE; ac->disk_tree = DT_BTREE; ac->policy = POL_GHOST; ac->ackey_rule = true; return true; }
+    if (!strcmp(name, "adse_simcanon"))    { *cls = K_ADSE; ac->disk_tree = DT_CANON; ac->policy = POL_MINISIM; ac->digests = want_dig; return true; }
+    if (!strcmp(name, "adse_sim3canon"))   { *cls = K_ADSE; ac->disk_tree = DT_CANON; ac->policy = POL_MINISIM; ac->digests = want_dig; ac->digest_split = want_dig; ac->three_way = want_dig; return true; }
+    if (!strcmp(name, "adse_sim3prolly"))  { *cls = K_ADSE; ac->disk_tree = DT_PROLLY; ac->policy = POL_MINISIM; ac->digests = want_dig; return true; }
+    if (!strcmp(name, "adse_prolly_page")) { *cls = K_ADSE; ac->disk_tree = DT_PROLLY; ac->policy = POL_PAGE_ONLY; ac->digests = want_dig; return true; }
+    if (!strcmp(name, "adse_prolly_rec"))  { *cls = K_ADSE; ac->disk_tree = DT_PROLLY; ac->policy = POL_RECORD_ONLY; ac->digests = want_dig; return true; }
     if (!strcmp(name, "btreep"))          { *cls = K_BT;  return true; }
     if (!strcmp(name, "twotree"))         { *cls = K_TT;  return true; }
     if (!strcmp(name, "szxp"))            { *cls = K_SZX; return true; }
@@ -377,6 +393,7 @@ int main(int argc, char **argv) {
 
     int sync_every = getenv("SYNC_EVERY") ? atoi(getenv("SYNC_EVERY")) : 64;
     uint64_t ckpt_every = getenv("CKPT_EVERY") ? strtoull(getenv("CKPT_EVERY"), NULL, 10) : 250000;
+    uint64_t digest_every = getenv("DIGEST_EVERY") ? strtoull(getenv("DIGEST_EVERY"), NULL, 10) : 0;
     size_t budget = (size_t)(data * bpct / 100.0);
 
     bool is_trace = false, native_tr = false;
@@ -394,8 +411,10 @@ int main(int argc, char **argv) {
     }
     if (is_trace && warm + ops > tr.len) { warm = tr.len / 3; ops = tr.len - warm; }
 
+    const char *run_id = getenv("RUN_ID");
     char run[520], p1[600], p2[600];
-    snprintf(run, sizeof run, "%s_run_s%d", base, seed);
+    if (run_id && *run_id) snprintf(run, sizeof run, "%s_run_%s_s%d", base, run_id, seed);
+    else snprintf(run, sizeof run, "%s_run_s%d", base, seed);
     snprintf(p1, sizeof p1, "%s.db", base); snprintf(p2, sizeof p2, "%s.db", run);
     copy_file(p1, p2);
     snprintf(p2, sizeof p2, "%s.wal", run); remove(p2);
@@ -487,6 +506,10 @@ int main(int argc, char **argv) {
             else zzt_scan(zdb, key, hi, scan_cb_fix, &left);
         }
 
+        if (digest_every && adb && ac.digests && (i + 1) % digest_every == 0) {
+            uint8_t dig[32];
+            adse_root_digest(adb, dig);
+        }
         if (ckpt_every && (i + 1) % ckpt_every == 0) {
             if (adb) adse_checkpoint(adb);
             else if (bdb) dbt_checkpoint(bdb);
@@ -533,10 +556,11 @@ int main(int argc, char **argv) {
     double meas_io_us = (double)((s1.read_ns_total - s0.read_ns_total) + (s1.write_ns_total - s0.write_ns_total)) / (1e3 * (double)ops);
 
     const char *tmode = is_trace ? (native_tr ? "native" : "scrambled") : "synthetic";
-    bool dram_ok = peak_dram <= (double)budget * 1.02 + 8192.0;
+    const char *csv_ename = (getenv("ENGINE_TAG") && *getenv("ENGINE_TAG")) ? getenv("ENGINE_TAG") : ename;
+    bool dram_ok = peak_dram <= (double)budget * 1.01 + 8192.0;
 
     printf("%-15s %-22s %4.1f%% s=%d | %8.0f ops/s p99 %7.1f us | rd %.4f (%5.0f B) wr %.4f wal %.0f B | dram %.2f/%.2f MB%s\n",
-           ename, wname, bpct, seed, (double)ops / secs, p99, rd, rb, wr, walb,
+           csv_ename, wname, bpct, seed, (double)ops / secs, p99, rd, rb, wr, walb,
            peak_dram / 1e6, (double)budget / 1e6, dram_ok ? "" : " [OVER-BUDGET!]");
 
     if (getenv("DIAG") && adb) {
@@ -565,7 +589,7 @@ int main(int argc, char **argv) {
         }
         fprintf(csv, "%s,%s,%s,%s,%s,%s,%d,%llu,%u,%.2f,%llu,%.1f,%.2f,%.2f,%.2f,%.2f,"
                      "%.5f,%.1f,%.5f,%.1f,%.1f,%.5f,%.0f,%zu,%.2f,%.2f,%llu,%llu,%.3f,%d\n",
-                ename, cls == K_ADSE ? adse_dt_name(ac.disk_tree) : ename,
+                csv_ename, cls == K_ADSE ? adse_dt_name(ac.disk_tree) : ename,
                 cls == K_ADSE ? hot_kind_name(ac.hot_index) : "-",
                 cls == K_ADSE ? adse_policy_name(ac.policy) : "-",
                 wname, tmode, seed, (unsigned long long)n, vs, bpct,

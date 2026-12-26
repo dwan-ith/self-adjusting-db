@@ -73,12 +73,18 @@ uint64_t wal_append(wal *w, int op, uint64_t key, const void *payload, uint32_t 
     return lsn;
 }
 
+static bool wal_count_only(void) {
+    static int v = -1;
+    if (v < 0) { const char *e = getenv("NS_COUNT_ONLY"); v = e && *e == '1'; }
+    return v == 1;
+}
+
 void wal_commit(wal *w) {
     if (!w->n) return;
     double t0 = plat_now_ns();
     if (fwrite(w->buf, 1, w->n, w->f) != w->n) abort();
     fflush(w->f);
-    fsync_file(w->f);
+    if (!wal_count_only()) fsync_file(w->f);
     double dt = plat_now_ns() - t0;
     if (dt > 0) w->sync_ns += (uint64_t)dt;
     w->bytes += w->n;
@@ -129,7 +135,7 @@ void wal_truncate(wal *w) {
     if (ftruncate(fileno(w->f), 0) != 0) abort();
 #endif
     fseek(w->f, 0, SEEK_SET);
-    fsync_file(w->f);
+    if (!wal_count_only()) fsync_file(w->f);
 }
 
 uint64_t wal_lsn(const wal *w) { return w->lsn; }

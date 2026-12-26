@@ -18,6 +18,7 @@ struct adse {
     cost_ctrl  *cc;
     wal        *w;
     bool        replaying;
+    bool        has_dirty_hot;
     int         unsynced;
     uint8_t    *tmpv;
     adse_stats  st;
@@ -110,7 +111,9 @@ void adse_commit(adse *db) {
 }
 
 void adse_flush_hot(adse *db) {
+    if (!db->has_dirty_hot) return;
     cc_flush_dirty(db->cc);
+    db->has_dirty_hot = false;
 }
 
 void adse_checkpoint(adse *db) {
@@ -192,6 +195,7 @@ void adse_put(adse *db, uint64_t key, const void *val, uint32_t len) {
             hd->len = (uint16_t)len;
             bool was_dirty = hd->dirty != 0;
             hd->dirty = 1;
+            db->has_dirty_hot = true;
             if (!was_dirty && db->hi->vt->notify_heat)
                 db->hi->vt->notify_heat(db->hi, h, -1.0, -1.0);
             db->st.hot_hits++;

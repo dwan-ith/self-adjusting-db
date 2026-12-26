@@ -95,6 +95,11 @@ void    ns_calibrate_device(nstore *s);
 void    ns_checkpoint(nstore *s, const void *meta, size_t meta_len, uint64_t lsn);
 
 void    ns_set_budget(nstore *s, size_t budget);
+void    ns_set_digest_node(nstore *s, nid_t id, bool on);
+void    ns_set_digest_budget(nstore *s, size_t budget);
+bool    ns_digest_split_enabled(const nstore *s);
+size_t  ns_digest_budget_bytes(const nstore *s);
+size_t  ns_digest_resident_bytes(const nstore *s);
 size_t  ns_resident_bytes(const nstore *s);
 size_t  ns_pinned_bytes(const nstore *s);
 size_t  ns_overhead_bytes(const nstore *s);   /* mapping table              */

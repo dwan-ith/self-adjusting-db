@@ -42,6 +42,9 @@ typedef struct {
     bool        use_wal;
     bool        pin_inner;
     bool        digests;        /* for DT_CANON / DT_PROLLY */
+    bool        digest_split;   /* separate byte-budgeted pool for sidecar digest pages */
+    bool        three_way;      /* POL_MINISIM: jointly select (rec, page, digest) shares */
+    double      digest_share;   /* fixed digest pool fraction when !three_way [0..0.9] */
     double      kappa;          /* for POL_DENSITY_KAPPA (default 8.0) */
     double      hot_share;      /* cap for static policies (default 0.5 / 0.85) */
     bool        ackey_rule;     /* POL_GHOST: AC-Key step rule instead of ARC */

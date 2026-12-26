@@ -75,6 +75,8 @@ void    cbt_reset_stats(cbt *t);
 
 /* Digest of the whole database; brings page digests up to date. */
 void    cbt_root(cbt *t, uint8_t out[CBT_DIGEST]);
+typedef void (*cbt_digest_hook)(void *ctx, nid_t sd, uint32_t bytes, bool is_write);
+void    cbt_set_digest_hook(cbt *t, cbt_digest_hook fn, void *ctx);
 
 /* ---- comparing two replicas ----
  * The caller plays both sides; `bytes`/`rounds` count what a network would

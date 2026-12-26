@@ -130,7 +130,7 @@ static uint32_t crc32(const void *p, size_t n) {
 
 /* ---------------- state ---------------- */
 
-enum { F_LIVE = 1, F_DIRTY = 2, F_HOT = 4, F_FREED = 16 };
+enum { F_LIVE = 1, F_DIRTY = 2, F_HOT = 4, F_DIGEST = 8, F_FREED = 16 };
 /* GCLOCK (Nicola et al. 1992): a 3-bit reference count in flags bits 5..7.
  * A hit refills it to the caller's weight; the hand decrements it. */
 #define REF_SHIFT 5
@@ -161,8 +161,11 @@ struct nstore {
     ns_entry *e; uint16_t *pinc; size_t ne, cap_e;          /* ids 1..ne-1                   */
     u64vec free_ids;
     uint32_t *ring; size_t nring, cap_ring, hand;
+    uint32_t *dring; size_t ndring, cap_dring, dhand;
     nid_t *oppins; size_t noppins, cap_oppins;
     size_t budget, resident, pinned;
+    size_t digest_budget, digest_resident;
+    bool   digest_split;
     /* allocator */
     u64vec freel[NCLASS];                    /* free extents by size          */
     u64vec bigfree;                          /* (blk << 16) | nblk, nblk>=NCLASS */
@@ -241,6 +244,27 @@ static void ring_del(nstore *s, nid_t id) {
     s->e[id].ring = NS_RING_NONE;
     if (s->hand >= s->nring) s->hand = 0;
 }
+static void dring_add(nstore *s, nid_t id) {
+    if (s->ndring == s->cap_dring) {
+        s->cap_dring = s->cap_dring ? 2 * s->cap_dring : 256;
+        s->dring = (uint32_t *)realloc(s->dring, s->cap_dring * sizeof *s->dring);
+        if (!s->dring) die("realloc");
+    }
+    s->e[id].ring = (uint32_t)s->ndring;
+    s->dring[s->ndring++] = id;
+}
+static void dring_del(nstore *s, nid_t id) {
+    uint32_t i = s->e[id].ring;
+    if (i == NS_RING_NONE) return;
+    nid_t last = s->dring[--s->ndring];
+    s->dring[i] = last;
+    s->e[last].ring = i;
+    s->e[id].ring = NS_RING_NONE;
+    if (s->dhand >= s->ndring) s->dhand = 0;
+}
+static inline bool in_dring(const nstore *s, const ns_entry *x) {
+    return s->digest_split && (x->flags & F_DIGEST) != 0;
+}
 
 static uint32_t nblk_for(uint32_t bytes) {
     return (uint32_t)((sizeof(node_hdr) + bytes + NS_BLOCK - 1) / NS_BLOCK);
@@ -317,6 +341,7 @@ static void read_node(nstore *s, nid_t id) {
     if (!x->buf) die("malloc");
     memcpy(x->buf, b + sizeof h, x->bytes);
     s->resident += x->bytes;
+    if (x->flags & F_DIGEST) s->digest_resident += x->bytes;
     s->st.reads++;
     s->st.read_bytes += len;
 }
@@ -324,19 +349,32 @@ static void read_node(nstore *s, nid_t id) {
 static void evict_one(nstore *s, nid_t id) {
     ns_entry *x = &s->e[id];
     if (x->flags & F_DIRTY) { write_node(s, id); s->st.dirty_evictions++; }
-    if (s->evict_hook && x->buf) {
+    if (s->evict_hook && x->buf && !(x->flags & F_DIGEST)) {
         s->evict_hook(s->evict_hook_ctx, id, x->buf, x->bytes);
         s->st.evict_hook_calls++;
     }
     free(x->buf);
     x->buf = NULL;
     s->resident -= x->bytes;
-    ring_del(s, id);
+    if (x->flags & F_DIGEST) s->digest_resident -= x->bytes;
+    if (in_dring(s, x)) dring_del(s, id); else ring_del(s, id);
     s->st.evictions++;
 }
 
-/* CLOCK over the unpinned resident ring until resident <= budget */
+/* CLOCK over digest ring (if split) and unpinned resident ring until within budget */
 static void make_room(nstore *s) {
+    if (s->digest_split) {
+        size_t dguard = 9 * s->ndring + 2;
+        while (s->digest_resident > s->digest_budget && s->ndring && dguard--) {
+            if (s->dhand >= s->ndring) s->dhand = 0;
+            nid_t id = s->dring[s->dhand];
+            ns_entry *x = &s->e[id];
+            if (s->pinc[id]) { s->dhand++; continue; }
+            unsigned r = ref_get(x);
+            if (r) { ref_set(x, r - 1); s->dhand++; continue; }
+            evict_one(s, id);
+        }
+    }
     size_t guard = 9 * s->nring + 2;
     while (s->resident > s->budget && s->nring && guard--) {
         if (s->hand >= s->nring) s->hand = 0;
@@ -401,7 +439,9 @@ void *ns_fix_w(nstore *s, nid_t id, unsigned weight) {
     } else {
         s->st.misses++;
         read_node(s, id);
-        if (!(x->flags & F_HOT)) ring_add(s, id);
+        if (!(x->flags & F_HOT)) {
+            if (in_dring(s, x)) dring_add(s, id); else ring_add(s, id);
+        }
     }
     if (ref_get(x) < weight) ref_set(x, weight);
     pin_op(s, id);
@@ -431,6 +471,7 @@ void *ns_resize(nstore *s, nid_t id, uint32_t bytes) {
     s->resident += bytes;
     s->resident -= x->bytes;
     if (x->flags & F_HOT) { s->pinned += bytes; s->pinned -= x->bytes; }
+    if (x->flags & F_DIGEST) { s->digest_resident += bytes; s->digest_resident -= x->bytes; }
     x->buf = nb;
     x->bytes = bytes;
     x->flags |= F_DIRTY;
@@ -445,8 +486,9 @@ void ns_free(nstore *s, nid_t id) {
         x->buf = NULL;
         s->resident -= x->bytes;
         if (x->flags & F_HOT) s->pinned -= x->bytes;
+        if (x->flags & F_DIGEST) s->digest_resident -= x->bytes;
     }
-    ring_del(s, id);
+    if (in_dring(s, x)) dring_del(s, id); else ring_del(s, id);
     if (x->cur_blk && x->cur_blk != x->ck_blk) ext_free(s, x->cur_blk, x->cur_nblk);
     x->cur_blk = 0; x->cur_nblk = 0;
     x->flags = F_FREED;                       /* ck extent freed at next checkpoint */
@@ -459,16 +501,60 @@ void ns_set_resident(nstore *s, nid_t id, bool on) {
     if (on == hot) return;
     if (on) {
         if (!x->buf) { read_node(s, id); s->st.misses++; }
-        else ring_del(s, id);
+        else if (in_dring(s, x)) dring_del(s, id); else ring_del(s, id);
         x->flags |= F_HOT;
         s->pinned += x->bytes;
     } else {
         x->flags &= (uint8_t)~F_HOT;
         s->pinned -= x->bytes;
-        if (x->buf) ring_add(s, id);
+        if (x->buf) { if (in_dring(s, x)) dring_add(s, id); else ring_add(s, id); }
     }
     make_room(s);
 }
+
+void ns_set_digest_node(nstore *s, nid_t id, bool on) {
+    if (!id || id >= s->ne) return;
+    ns_entry *x = &s->e[id];
+    bool was = (x->flags & F_DIGEST) != 0;
+    if (on == was) return;
+    if (on) {
+        if (x->buf) {
+            s->digest_resident += x->bytes;
+            if (s->digest_split && !(x->flags & F_HOT) && x->ring != NS_RING_NONE) {
+                ring_del(s, id);
+                dring_add(s, id);
+            }
+        }
+        x->flags |= F_DIGEST;
+    } else {
+        if (x->buf) {
+            s->digest_resident -= x->bytes;
+            if (s->digest_split && !(x->flags & F_HOT) && x->ring != NS_RING_NONE) {
+                dring_del(s, id);
+                ring_add(s, id);
+            }
+        }
+        x->flags &= (uint8_t)~F_DIGEST;
+    }
+}
+
+void ns_set_digest_budget(nstore *s, size_t budget) {
+    if (!s->digest_split) {
+        s->digest_split = true;
+        for (size_t i = 0; i < s->nring;) {
+            nid_t id = s->ring[i];
+            if (s->e[id].flags & F_DIGEST) {
+                ring_del(s, id);
+                dring_add(s, id);
+            } else i++;
+        }
+    }
+    s->digest_budget = budget;
+    make_room(s);
+}
+bool   ns_digest_split_enabled(const nstore *s) { return s->digest_split; }
+size_t ns_digest_budget_bytes(const nstore *s) { return s->digest_budget; }
+size_t ns_digest_resident_bytes(const nstore *s) { return s->digest_resident; }
 
 bool ns_is_resident_pinned(const nstore *s, nid_t id) { return (s->e[id].flags & F_HOT) != 0; }
 bool ns_is_cached(const nstore *s, nid_t id) { return s->e[id].buf != NULL; }
@@ -649,7 +735,7 @@ nstore *ns_open(const char *path, size_t budget, bool create,
 void ns_close(nstore *s) {
     if (!s) return;
     for (size_t id = 1; id < s->ne; id++) free(s->e[id].buf);
-    free(s->e); free(s->pinc); free(s->ring); free(s->oppins); free(s->free_ids.v);
+    free(s->e); free(s->pinc); free(s->ring); free(s->dring); free(s->oppins); free(s->free_ids.v);
     for (int i = 0; i < NCLASS; i++) free(s->freel[i].v);
     free(s->bigfree.v);
     if (s->stage) a_free(s->stage);
@@ -740,20 +826,36 @@ void ns_drop_clean(nstore *s) {
         ns_entry *x = &s->e[id];
         if (!s->pinc[x - s->e] && !(x->flags & F_DIRTY)) {
             free(x->buf); x->buf = NULL; s->resident -= x->bytes;
+            if (x->flags & F_DIGEST) s->digest_resident -= x->bytes;
             ring_del(s, id);                  /* moves the last into i */
+        } else i++;
+    }
+    for (size_t i = 0; i < s->ndring;) {
+        nid_t id = s->dring[i];
+        ns_entry *x = &s->e[id];
+        if (!s->pinc[x - s->e] && !(x->flags & F_DIRTY)) {
+            free(x->buf); x->buf = NULL; s->resident -= x->bytes;
+            if (x->flags & F_DIGEST) s->digest_resident -= x->bytes;
+            dring_del(s, id);
         } else i++;
     }
 }
 
 bool ns_validate(const nstore *s) {
-    size_t res = 0, pin = 0;
+    size_t res = 0, pin = 0, dig = 0;
     for (size_t id = 1; id < s->ne; id++) {
         const ns_entry *x = &s->e[id];
         if (!(x->flags & F_LIVE)) continue;
-        if (x->buf) res += x->bytes;
+        if (x->buf) { res += x->bytes; if (x->flags & F_DIGEST) dig += x->bytes; }
         if (x->flags & F_HOT) { pin += x->bytes; if (!x->buf || x->ring != NS_RING_NONE) return false; }
-        else if (x->buf && (x->ring == NS_RING_NONE || s->ring[x->ring] != id)) return false;
+        else if (x->buf) {
+            if (in_dring(s, x)) {
+                if (x->ring == NS_RING_NONE || x->ring >= s->ndring || s->dring[x->ring] != id) return false;
+            } else {
+                if (x->ring == NS_RING_NONE || x->ring >= s->nring || s->ring[x->ring] != id) return false;
+            }
+        }
         if (!x->buf && !x->cur_blk) return false;
     }
-    return res == s->resident && pin == s->pinned;
+    return res == s->resident && pin == s->pinned && dig == s->digest_resident;
 }

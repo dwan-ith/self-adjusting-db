@@ -239,3 +239,7 @@ void dt_root_digest(disk_tree *dt, uint8_t out[32]) {
     if (dt->c) cbt_root(dt->c, out);
     else memset(out, 0, 32);
 }
+
+void dt_set_digest_hook(disk_tree *dt, dt_digest_hook fn, void *ctx) {
+    if (dt->c) cbt_set_digest_hook(dt->c, fn, ctx);
+}

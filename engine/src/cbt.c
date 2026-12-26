@@ -39,6 +39,7 @@ struct cbt {
     uint8_t *st; size_t cap_st;                       /* per node: 1 stale, 2 pending */
     pend *pt; size_t pt_mask, pt_n;                   /* digests of evicted stale pages */
     uint8_t root_digest[CBT_DIGEST]; bool root_ok;
+    cbt_digest_hook dig_hook; void *dig_hook_ctx;
     cbt_stats s;
 };
 typedef struct {
@@ -105,6 +106,12 @@ static size_t pt_slot(const cbt *t, nid_t id) {
 static void on_write(void *ctx, nid_t id, const void *x, uint32_t bytes) {
     cbt *t = (cbt *)ctx; (void)bytes;
     if (id >= t->cap_st || t->st[id] != 1 || H(x)->level != 0) return;   /* 0xFF marks a sidecar */
+    /* When digest memory is explicitly budgeted, keep pending evicted-leaf
+     * digests inside half of the digest budget (0 bytes when budget == 0). */
+    if (ns_digest_split_enabled(t->ns)) {
+        size_t db = ns_digest_budget_bytes(t->ns);
+        if (db == 0 || (t->pt_n + 1u) * sizeof(pend) * 2u > db) return;
+    }
     if (4 * (t->pt_n + 1) > 3 * (t->pt_mask + 1)) {
         pend *o = t->pt; size_t m = t->pt_mask + 1;
         t->pt = (pend *)calloc(2 * m, sizeof(pend)); if (!t->pt) abort();
@@ -272,11 +279,12 @@ static void side_write(cbt *t, nid_t inner, const nid_t *ids, const uint8_t *d, 
     void *x = ns_fix_w(t->ns, inner, 3), *s; nid_t sd = H(x)->side; uint32_t b = (uint32_t)side_bytes(n);
     if (!sd) {
         sd = ns_alloc(t->ns, b, &s); H(x)->side = sd; ns_dirty(t->ns, inner);
-        grow_state(t); t->st[sd] = 0xFF;
+        grow_state(t); t->st[sd] = 0xFF; ns_set_digest_node(t->ns, sd, true);
     } else { s = ns_fix(t->ns, sd); if (ns_bytes(t->ns, sd) != b) s = ns_resize(t->ns, sd, b); }
     uint32_t nn = (uint32_t)n;
     memcpy(s, &nn, 4); memcpy((uint8_t *)s + 4, ids, (size_t)n * 4); memcpy((uint8_t *)s + 4 + (size_t)n * 4, d, (size_t)n * CBT_DIGEST);
     ns_dirty(t->ns, sd);
+    if (t->dig_hook) t->dig_hook(t->dig_hook_ctx, sd, b, true);
 }
 
 /* ---------------- update: replace a run of items ---------------- */
@@ -663,7 +671,10 @@ static bool rehash(cbt *t, nid_t id, int lvl, uint8_t out[CBT_DIGEST]) {
         if (!nd) { nd = (uint8_t *)xm((size_t)n * CBT_DIGEST); got = (bool *)calloc((size_t)n, 1); if (!got) abort(); }
         nid_t sd = H(x)->side;
         const uint8_t *s = sd ? (const uint8_t *)ns_fix(t->ns, sd) : NULL;
-        if (s) t->s.side_reads++;
+        if (s) {
+            t->s.side_reads++;
+            if (t->dig_hook) t->dig_hook(t->dig_hook_ctx, sd, ns_bytes(t->ns, sd), false);
+        }
         for (int i = 0; i < n; i++) if (!got[i]) {
             const uint8_t *d = s ? side_find(s, CH(x)[i], i) : NULL;
             if (d) memcpy(nd + (size_t)i * CBT_DIGEST, d, CBT_DIGEST);
@@ -698,6 +709,10 @@ void cbt_root(cbt *t, uint8_t out[CBT_DIGEST]) {
     if (!t->cfg.digests) { memset(out, 0, CBT_DIGEST); return; }
     fold(t);
     memcpy(out, t->root_digest, CBT_DIGEST);
+}
+void cbt_set_digest_hook(cbt *t, cbt_digest_hook fn, void *ctx) {
+    t->dig_hook = fn;
+    t->dig_hook_ctx = ctx;
 }
 
 /* ---------------- diff ---------------- */
@@ -777,7 +792,7 @@ static void pin_rec(cbt *t, nid_t id, int lvl) {
 static void mark_sides(cbt *t, nid_t id, int lvl) {
     if (lvl == 0) return;
     void *x = ns_fix_w(t->ns, id, 3);
-    if (H(x)->side) t->st[H(x)->side] = 0xFF;
+    if (H(x)->side) { t->st[H(x)->side] = 0xFF; ns_set_digest_node(t->ns, H(x)->side, true); }
     if (lvl > 1) for (int i = 0; i < H(x)->n; i++) mark_sides(t, CH(x)[i], lvl - 1);
     ns_unfix(t->ns, id);
 }
@@ -803,7 +818,16 @@ cbt *cbt_open(const char *path, const cbt_config *cfg, size_t budget, bool creat
     if (!t->root) { t->root = put_page(t, 0, 0, NULL, 0, 0); t->height = 1; }
     grow_state(t);
     if (t->cfg.pin_inner) pin_rec(t, t->root, t->height - 1);
-    if (t->cfg.digests) mark_sides(t, t->root, t->height - 1);
+    if (t->cfg.digests) {
+        mark_sides(t, t->root, t->height - 1);
+        /* If reopened after a lazy checkpoint (m.digests == 0), mark non-sidecar
+         * nodes stale so a subsequent cbt_root() computes exact digests safely. */
+        if (!create && !t->root_ok) {
+            size_t slots = ns_node_slots(t->ns);
+            for (size_t id = 1; id < slots; id++)
+                if (t->st[id] != 0xFF) t->st[id] = 1;
+        }
+    }
     ns_unfix_all(t->ns);
     cbt_set_budget(t, budget);
     ns_reset_stats(t->ns);
@@ -811,10 +835,15 @@ cbt *cbt_open(const char *path, const cbt_config *cfg, size_t budget, bool creat
     return t;
 }
 void cbt_checkpoint(cbt *t, uint64_t lsn) {
-    if (t->cfg.digests) fold(t);
+    /* Defer fold() during checkpoints when digest pool is explicitly 0 and no
+     * digest has been requested yet; m.digests=0 ensures crash-safe rehash on reopen. */
+    bool lazy_skip = t->cfg.digests && ns_digest_split_enabled(t->ns)
+                     && ns_digest_budget_bytes(t->ns) == 0 && t->s.folds == 0 && !t->root_ok;
+    if (t->cfg.digests && !lazy_skip) fold(t);
     cmeta m; memset(&m, 0, sizeof m);
     m.magic = MAGIC; m.rule = t->cfg.rule; m.max_val = t->cfg.max_val; m.target = t->cfg.prolly_target;
-    m.root = t->root; m.height = (uint32_t)t->height; m.digests = t->cfg.digests; m.seed = t->cfg.seed; m.size = t->size;
+    m.root = t->root; m.height = (uint32_t)t->height; m.digests = (t->cfg.digests && t->root_ok) ? 1u : 0u;
+    m.seed = t->cfg.seed; m.size = t->size;
     memcpy(m.dig, t->root_digest, CBT_DIGEST);
     ns_checkpoint(t->ns, &m, sizeof m, lsn);
 }

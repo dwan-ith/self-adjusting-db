@@ -17,18 +17,22 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define MS_NPOL 4u
+#define MS_NPOL     4u
+#define MS_MAX_POL 15u
 
 typedef struct {
-    double share;   /* record tier cap as a fraction of cacheable memory */
-    bool   gate;    /* admit only records hotter than kappa x their leaf's mean */
+    double share;     /* record tier cap as a fraction of non-digest cacheable memory */
+    bool   gate;      /* admit only records hotter than kappa x their leaf's mean */
+    double dig_share; /* digest pool cap as a fraction of total cacheable memory (3-way) */
 } ms_policy;
 
 typedef struct minisim minisim;
 
-/* cacheable = bytes shared by unpinned pages and records at the real budget. */
+/* cacheable = bytes shared by unpinned pages and records (and digests if three_way). */
 minisim  *minisim_create(size_t cacheable, size_t bytes_per_rec, size_t max_sim_bytes,
                          double read_us, double write_us, uint64_t seed);
+minisim  *minisim_create_ex(size_t cacheable, size_t bytes_per_rec, size_t max_sim_bytes,
+                            double read_us, double write_us, uint64_t seed, bool three_way);
 /* Restart with a new budget but keep the chosen policy (inner nodes were pinned, the
  * page table grew, ...). */
 minisim  *minisim_resize(minisim *m, size_t cacheable, size_t bytes_per_rec, size_t max_sim_bytes);
@@ -42,9 +46,12 @@ bool      minisim_sampled(const minisim *m, uint32_t leaf);
 void      minisim_access(minisim *m, uint32_t leaf, uint32_t leaf_bytes, uint64_t key,
                          uint8_t freq, uint16_t epoch, bool dense_ok, bool is_write,
                          bool page_only);
+/* One access to a sidecar digest page (3-way mode only). */
+void      minisim_digest_access(minisim *m, uint32_t sd, uint32_t bytes, bool is_write);
 /* Close a decision window; returns true if the chosen policy changed. */
 bool      minisim_decide(minisim *m);
 ms_policy minisim_current(const minisim *m);
+unsigned  minisim_npol(const minisim *m);
 size_t    minisim_dram_bytes(const minisim *m);
 unsigned  minisim_shift(const minisim *m);
 uint64_t  minisim_switches(const minisim *m);
