@@ -72,7 +72,22 @@ Taking $\ln = (\ln 2)\log_2$ completes the proof. ∎
 
 *(Remark on constant.)* $\frac{16 \ln 2}{3} \approx 3.70$ is completely elementary; a tighter integral bound matching the Zip-Zip tree analysis of Gila–Goodrich–Tarjan (WADS 2023) yields the leading constant $\approx 1.386$ for uniform weights ($b_t \equiv 0$). Notice the additive penalty from **slack** is linear ($\propto \sigma$) while the penalty from **log-estimation error** is linear ($\propto \Delta$).
 
-**Corollary 2.2 (Expected depth under Zipfian skew).** For a Zipf($\theta$) distribution with $\theta > 1$, the expected average search depth $\sum_x p_x \mathbb{E}[D(x)] = O(1)$ (constant in $n$, up to the slack and error terms); for $\theta = 1$, $\sum_x p_x \mathbb{E}[D(x)] = O(\log \log n)$? Actually $\sum_{i=1}^n \frac{1}{i H_n} \log(i H_n) = \Theta(\log n)$ with a strictly smaller leading constant than uniform, matching our empirical drop from 25.91 to 19.92 (Zipf 0.99) and 26.90 to 13.92 (Zipf 1.2).
+**Corollary 2.2 (Average depth is governed by entropy).** Let keys be accessed with probabilities $p_x = w_t(x)/W_t$ and let $H(p) = \sum_x p_x \log_2(1/p_x)$. Under the assumptions of Theorem 2,
+$$\sum_x p_x\,\mathbb{E}[D_t(x)] \;\le\; 1 + \frac{16\ln 2}{3}\bigl(H(p) + 2\Delta + \sigma + 2\bigr).$$
+For $p_i \propto i^{-\theta}$ over $n$ keys:
+- $\theta > 1$: $H(p) = O(1)$, so the average depth is $O(1)$ in $n$ (for fixed $\Delta, \sigma$);
+- $\theta = 1$: $H(p) = \tfrac12 \log_2 n + \log_2 \ln n + O(1)$, so the average depth is $\Theta(\log n)$ and the leading term of the bound is **half** that of uniform access. It is not $O(\log\log n)$;
+- $0 \le \theta < 1$: $H(p) = \log_2 n - O(1)$, so for large $n$ skew saves only an additive constant.
+
+*Proof.* Average the second inequality of Theorem 2 over $x \sim p$; the terms $\log_2(W_t/w_t(x))$ average to $H(p)$. For the Zipf cases write $Z = \sum_{i \le n} i^{-\theta}$, so $H(p) = \log_2 Z + \frac{\theta}{Z}\sum_{i\le n} i^{-\theta}\log_2 i$. If $\theta > 1$, both $Z$ and $\sum_i i^{-\theta}\log_2 i$ converge. If $\theta = 1$, $Z = \ln n + O(1)$ and $\sum_{i \le n} \frac{\ln i}{i} = \frac12 \ln^2 n + O(1)$, giving $H = \log_2 \ln n + \frac12\log_2 n + O(1)$. If $\theta < 1$, $Z = \frac{n^{1-\theta}}{1-\theta}(1+o(1))$ and comparing the second sum with $\int_1^n u^{-\theta}\log_2 u\,du$ gives $\frac1Z\sum_i i^{-\theta}\log_2 i = \log_2 n - O(1)$; adding, $H = (1-\theta)\log_2 n + \theta\log_2 n - O(1)$. Any binary search tree has average depth $\Omega(H(p) - \log_2 H(p))$, which supplies the lower bound for $\theta = 1$. ∎
+
+*(Check against measurement, $n = 2^{20}$, dense keys, Experiment 2.)* The proved constant $3.70$ is loose; the oracle-weighted tree tracks entropy with a constant near $1.3$:
+
+| Workload | $H(p)$ (bits) | oracle visits | visits / $H$ | online visits |
+|---|---:|---:|---:|---:|
+| uniform | 20.00 | 25.64 | 1.28 | 26.41 |
+| Zipf 0.99 | 13.69 | 17.00 | 1.24 | 19.49 |
+| Zipf 1.2 | 8.64 | 11.23 | 1.30 | 14.09 |
 
 ---
 
@@ -95,16 +110,28 @@ In `zz_fast.c`, each node holds a 6-bit counter $C \in \{0, \dots, 60\}$ with ba
 
 Unlike Splay trees (which rotate on $95\text{--}100\%$ of lookups), a frequency-biased Zip-Zip tree changes the tree shape **only** when a key's integer bias $b_t(x)$ crosses a boundary (in `zz_fast.c`) or its rank band $\lfloor (g(x) + \lfloor b_t(x)/k \rfloor)/b \rfloor$ changes (in `bzz.c`).
 
+**Setting.** Bias is a function of the counter, $b = \beta(C)$ with $\beta(C) = 0$ for $C < 2$ and $\beta(C) = \mathrm{clamp}(C + o - \sigma)$ otherwise, where $o$ is `log_offset` (fixed while the tree size and half-life are fixed). A promotion is triggered only by a counter increment and a demotion only by the decay scan. Let $C^\ast$ be the smallest counter value with $\beta(C^\ast) > 0$, i.e. $C^\ast = \max(2, \sigma - o + 1)$.
+
 **Theorem 4 (Total restructuring bound).**
-1. *(Fixed horizon, monotonic arrivals.)* Under a non-decaying stream of $T$ accesses, the maximum possible value of $b_t(x)$ is $b_{\max}$ (in fact $\lfloor \log_2(p f_T(x)) \rfloor$). Hence each key is promoted at most $O(\log(p f_T(x)))$ times over the entire stream, and total promotions over all $n$ keys are at most $O\!\left(\sum_x \log(1 + p f_T(x))\right) \ll T$.
-2. *(Stationary distribution with epoch decay.)* Consider a key $x$ whose true steady-state decayed weight satisfies $w(x) \cdot n / W \le 2^{\sigma - \gamma}$ for some margin $\gamma > 0$ (a cold key). Under geometric sampling $p$ and base-2 Morris counter with `c >= 2`, the probability that $x$ triggers a spurious promotion in one half-life is bounded by the probability that its sampled Poisson count exceeds $2^{\sigma + 1}$:
-   $$\Pr[\text{promotion of } x \text{ in one half-life}] = O\!\left(\left(\frac{e}{2^{\gamma+1}}\right)^{2^{\sigma+1}}\right),$$
-   which decays **doubly exponentially** in `slack` $\sigma$.
-3. *(Demotion symmetry.)* Every promotion raises $b_t(x)$ by $+1$ (or changes level by $+1$) and starts from $b_0(x) = 0$. Since $b_t(x) \ge 0$ always, over any prefix of $T$ operations:
-   $$\#\text{demotions}(T) \le \#\text{promotions}(T),$$
-   so **total restructurings** satisfies $\mathrm{TotalRst}(T) = \mathrm{Promos}(T) + \mathrm{Demots}(T) \le 2 \cdot \mathrm{Promos}(T)$!
-   *(Empirical check: in `reports/zipzip_sampling_probe.csv` and our fixed `bench_trackA.c`, we now report both `promos%` and `demots%` and their sum `tot_rst%`.)*
-4. *(Cost per restructuring.)* Each promotion or demotion performs one `detach` (zip) and one `attach` (unzip) along a single root-to-node path, modifying $O(\mathbb{E}[D_t(x)]) = O(\log(W_t / w_t(x)))$ pointers (no global rebalancing).
+1. *(Promotions, no decay.)* Over $T$ accesses the expected number of promotions is at most $\sum_x \log_2(1 + p f_T(x))$.
+2. *(Spurious promotions of cold keys.)* Let a key's counter be at $c_0 < C^\ast$ at the start of a window in which its number of sampled arrivals is Poisson with mean $\mu$, and let $m = C^\ast - c_0$. Then
+   $$\Pr[\text{the key is promoted from bias } 0 \text{ in the window}] \;\le\; \frac{\mu^m}{m!}\; 2^{-\sum_{i=c_0}^{C^\ast-1} i}.$$
+   From $c_0 = 0$ this is $\frac{\mu^{C^\ast}}{C^\ast!}\,2^{-C^\ast(C^\ast-1)/2}$: for fixed $\mu$ it falls like $2^{-\Theta(\sigma^2)}$ in the slack $\sigma$.
+3. *(Demotions.)* While $o$ is fixed, over any prefix that starts from all-zero bias, $\#\text{demotions} \le \#\text{promotions}$, so $\mathrm{TotalRst} \le 2\cdot\mathrm{Promos}$. This does **not** hold for a window that starts later: the window may demote keys promoted before it began.
+
+*Proof.*
+1. Each promotion of $x$ uses a distinct increment of its counter, so there are at most $C_T(x)$ of them. With $N$ sampled arrivals $\mathbb{E}[2^{C}\mid N] = N + 1$ (Theorem 3), so $\mathbb{E}[2^{C_T(x)}] = 1 + p f_T(x)$, and Jensen's inequality gives $\mathbb{E}[C_T(x)] \le \log_2(1 + p f_T(x))$.
+2. Decay only lowers the counter, so ignoring it can only raise the probability. To reach $C^\ast$ there must be $m$ sampled arrivals at which the counter steps through $c_0, c_0+1, \dots, C^\ast - 1$. For a fixed set of $m$ arrivals the probability that they are exactly these steps is at most $\prod_i 2^{-i}$. Union over the $\binom{N}{m}$ sets and use $\mathbb{E}\binom{N}{m} = \mu^m/m!$ for Poisson $N$.
+3. The values of $\beta$ form a chain $0 = \beta_0 < \beta_1 < \dots$ (the first step may be larger than one: with the default setting $\beta$ jumps from $0$ to $2$). Call a key's position its index in this chain. The stored bias is always at least $\beta(C)$, because every increment that raises $\beta(C)$ above the stored bias promotes at once and decay only lowers $C$. An increment moves $\beta(C)$ up by at most one position, so a promotion raises the stored position by exactly one. A demotion lowers it by at least one. Positions start at $0$ and never go negative. ∎
+
+*(Correction, December 2026.)* An earlier version claimed that (2) decays doubly exponentially in $\sigma$, by comparing the **arrival count** with $2^{\sigma+1}$. That is wrong: a Morris counter can reach a high value after only a few arrivals. Simulated from $c_0=0$ with $C^\ast=\sigma+1$ and $\mu=2^{C^\ast-\gamma}$ (400,000 trials):
+
+| $\sigma$ | $\gamma$ | simulated | earlier claim | bound above |
+|---:|---:|---:|---:|---:|
+| 1 | 2 | 0.154 | 0.013 | 0.250 |
+| 2 | 2 | 0.073 | 0.0002 | 0.167 |
+
+4. *(Cost per restructuring.)* Each promotion or demotion performs one `detach` (zip) and one `attach` (unzip) along a single root-to-node path, modifying $O(D_t(x))$ pointers, in expectation bounded by Theorem 2 (no global rebalancing).
 
 ---
 

@@ -85,6 +85,17 @@ Setup: `n = 2^20 = 1,048,576`, `ops = 2n = 2,097,152` (steady-state = last `1,04
 | `splay` | 1091.8 ± 270.9 / 27.07 | 423.5 ± 18.5 / 17.41 | 170.6 ± 25.1 / 10.24 | 300.1 ± 38.1 / 19.06 |
 
 ### Key Takeaways (Experiment 2)
+- **On one thread, a plain splay tree is faster than `zzf_learned` on every skewed workload.** Its search paths are shorter (it adapts on every access), which outweighs its rotations:
+
+  | Steady-state ns | `zipf0.99` | `zipf1.2` | `hotspot` | `uniform` |
+  |---|---:|---:|---:|---:|
+  | dense: `splay` | **360.0** | **138.6** | **305.4** | 884.4 |
+  | dense: `zzf_learned` | 392.8 | 207.1 | 552.8 | **578.2** |
+  | sparse64: `splay` | **423.5** | **170.6** | **300.1** | 1091.8 |
+  | sparse64: `zzf_learned` | 497.8 | 252.7 | 508.7 | **678.3** |
+
+  `zzf_learned` is 9-81% slower than splay on dense skewed keys and 18-70% slower on sparse ones (the sparse `zipf0.99` confidence intervals overlap); it wins only on `uniform`. Experiment 3 shows the same order. We therefore do **not** claim a single-threaded latency win over splay trees. What the online tree offers is 155-317x fewer restructurings, which matters when readers run concurrently (Experiment 6).
+- **The blocked variant `bzz_learned` does compete with splay on one thread:** faster on `zipf0.99` (236.6 vs 360.0 ns) and `hotspot` (283.4 vs 305.4), equal within noise on `zipf1.2` (142.0 vs 138.6), all dense. It still trails `btree` and `art` everywhere.
 - **`r2` tie-break works cleanly:** `zzf_zipzip` cuts visits by **6.5%–8.8%** (dense) and **5.9%–7.1%** (sparse64) over `zzf_zip` (`r2 = 0`).
 - **Online learning captures 70.7%–83.5% of static-oracle visit gain on stationary skew:**
   - `zipf0.99`: **70.7%** (dense) / **72.7%** (sparse64) of `(D_zipzip - D_oracle)` with **0.641%** total restructures (155× fewer than Splay).
@@ -180,7 +191,7 @@ Source: [`engine/results/paper2_concurrent.csv`](../engine/results/paper2_concur
 
 ### Key Takeaways (Experiment 6)
 - **Near-linear scaling on 6 P-cores (12 HT threads):** `zzf_olc_learn` scales **8.28×–10.44×** across ALL workloads and write ratios (0%, 5%, 10% in-place updates) with **zero throughput drop as writes increase from 0% to 10%** (`27.09 → 27.82`, `49.93 → 47.84`, `21.07 → 21.11 Mops/s`) and only **4.4%–7.3%** optimistic retry rate (~870–1,760 total restructurings per 2M ops).
-- **Decisive win over self-adjusting BSTs:** `zzf_olc_learn` beats `splay_sampled` (CBTree-style rwlock) by **7.1×–34.2×** at 12T and beats `splay_mutex` by **25×–36×**.
+- **Win over self-adjusting BSTs under concurrency only (on one thread splay is faster, see Experiment 2):** `zzf_olc_learn` beats `splay_sampled` (CBTree-style rwlock) by **7.1×–34.2×** at 12T and beats `splay_mutex` by **25×–36×**.
 - **Honest gap vs. multiway/radix DB indexes:** `btree_olc` beats `zzf_olc_learn` by **1.5×–2.5×** at 12T, and `art_olc` (now race-free) reaches **104–176 Mops/s**. Notably, `zzf_olc_oracle` (**69.97 Mops/s** on `zipf1.2 | 10% writes`) reaches within **3.6%** of `btree_olc` (**72.56 Mops/s**) despite being a binary search tree.
 
 ---
@@ -189,8 +200,10 @@ Source: [`engine/results/paper2_concurrent.csv`](../engine/results/paper2_concur
 
 To keep Paper 2 completely watertight for a Q1 algorithms / experimental algorithmics venue (TALG / Algorithmica / JEA / ALENEX / ESA):
 
+0. **Position against splay trees honestly.** The abstract and introduction must state the single-thread result above; the claim is few restructurings and concurrent scaling, not lower latency.
 1. **Concurrent structural inserts/deletes:** Experiment 6 benchmarks concurrent reads and atomic in-place value updates (with concurrent structural `rerank()`). Supporting concurrent `insert`/`delete` requires epoch-based memory reclamation (EBR) and safe arena growth (or chunked slabs instead of `realloc`).
 2. **Direct C/C++ implementation of Aksenov et al.'s Splay-List (DISC '20) and CBTree (DISC '12):** Our `skiplist_morris` and `splay_sampled` are faithful architectural comparisons (explicitly named as such), not the authors' exact published codebases. For a top algorithms venue, benchmarking against the authors' actual concurrent Splay-List / CBTree code (if publicly available) would strengthen the concurrent comparison further.
-3. **Morris counter epoch-decay concentration proof:** Theorem 3 in `docs/paper2_theory.md` proves exact unbiasedness and variance for stationary Morris base-$2^{1/k}$ counters, while noting epoch floor-rounding as a caveat; a formal high-probability tail bound *with* epoch decay (e.g., via martingale / supermartingale concentration on aged Morris counters) would make the theory section completely airtight for TALG/Algorithmica.
+3. **Theory corrections made December 2026:** Corollary 2.2 is now complete, and Theorem 4 (spurious promotions, demotion bound) was corrected; see `docs/paper2_theory.md`.
+   **Morris counter epoch-decay concentration proof:** Theorem 3 in `docs/paper2_theory.md` proves exact unbiasedness and variance for stationary Morris base-$2^{1/k}$ counters, while noting epoch floor-rounding as a caveat; a formal high-probability tail bound *with* epoch decay (e.g., via martingale / supermartingale concentration on aged Morris counters) would make the theory section completely airtight for TALG/Algorithmica.
 4. **CPU frequency governor:** These runs used Linux's default `powersave` governor (pinned to P-cores). Re-running on a server or with `performance` governor locked will tighten the 95% CIs on `uniform` and `hotspot`.
 5. **Hardware cache-miss counters (`perf stat`):** On this machine `/proc/sys/kernel/perf_event_paranoid = 4` restricts unprivileged hardware PMU counters; running `perf stat -e L1-dcache-load-misses,LLC-load-misses,branch-misses` on a machine with PMU access will directly corroborate the `objdump` and cache-line analysis.
