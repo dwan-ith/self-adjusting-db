@@ -36,6 +36,9 @@ void       cc_on_cold_access(cost_ctrl *cc, const dt_leaf_info *info, uint64_t k
 /* Notify controller of a range scan touching a leaf. */
 void       cc_on_scan_leaf(cost_ctrl *cc, nid_t leaf_id);
 
+/* WP3: notify 3-way controller of digest sidecar I/Os on a root-digest sweep. */
+void       cc_on_digest_sweep(cost_ctrl *cc, double d_reads, double d_writes);
+
 /* Remove a record cleanly from HotIndex + per-leaf intrusive list (writes back if dirty). */
 bool       cc_evict_handle(cost_ctrl *cc, hot_handle h, bool writeback);
 bool       cc_evict_key(cost_ctrl *cc, uint64_t key, bool writeback);

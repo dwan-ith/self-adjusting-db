@@ -18,6 +18,7 @@ struct adse {
     cost_ctrl  *cc;
     wal        *w;
     bool        replaying;
+    bool        dirty_since_root;
     int         unsynced;
     uint8_t    *tmpv;
     adse_stats  st;
@@ -182,6 +183,7 @@ void adse_put(adse *db, uint64_t key, const void *val, uint32_t len) {
         abort();
     }
     db->st.puts++;
+    db->dirty_since_root = true;
     adse_log(db, WAL_PUT, key, val, len);
 
     if (db->cfg.policy != POL_PAGE_ONLY) {
@@ -214,6 +216,7 @@ void adse_put(adse *db, uint64_t key, const void *val, uint32_t len) {
 
 bool adse_del(adse *db, uint64_t key) {
     db->st.dels++;
+    db->dirty_since_root = true;
     adse_log(db, WAL_DEL, key, NULL, 0);
     if (db->cfg.policy != POL_PAGE_ONLY) {
         cc_evict_key(db->cc, key, false);
@@ -338,7 +341,24 @@ uint64_t adse_shape_hash(adse *db) {
 
 void adse_root_digest(adse *db, uint8_t out[32]) {
     adse_flush_hot(db);
+    nstore *ns = dt_store(db->dt);
+    const ns_stats *s0 = ns_get_stats(ns);
+    uint64_t r0 = s0->digest_reads, w0 = s0->digest_writes;
+    uint64_t sr0 = dt_side_reads(db->dt);
+    bool was_dirty = db->dirty_since_root;
+    db->dirty_since_root = false;
     dt_root_digest(db->dt, out);
+    const ns_stats *s1 = ns_get_stats(ns);
+    double dr = (double)(s1->digest_reads - r0);
+    double dw = (double)(s1->digest_writes - w0);
+    uint64_t dsr = dt_side_reads(db->dt) - sr0;
+    /* When digests are currently pinned, use the exact delta of sidecar accesses
+     * (side_reads in cbt.c) so hotspot only charges the few dirty sidecars it touches! */
+    if (was_dirty && ns_digest_pin_all(ns) && dsr > 0 && dr == 0.0 && dw == 0.0) {
+        dr = (double)dsr;
+        dw = (double)dsr;
+    }
+    cc_on_digest_sweep(db->cc, dr, dw);
 }
 
 void adse_print_sim(const adse *db) { cc_print_sim(db->cc); }
@@ -352,6 +372,7 @@ const char *adse_policy_name(adse_policy p) {
     case POL_COST_MODEL:       return "cost_model";
     case POL_GHOST:            return "ghost";
     case POL_MINISIM:          return "minisim";
+    case POL_MINISIM_3WAY:     return "minisim3";
     case POL_COST_MODEL_ADAPT: return "cost_adapt";
     default:                   return "unknown";
     }

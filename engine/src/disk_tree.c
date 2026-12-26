@@ -239,3 +239,8 @@ void dt_root_digest(disk_tree *dt, uint8_t out[32]) {
     if (dt->c) cbt_root(dt->c, out);
     else memset(out, 0, 32);
 }
+
+uint64_t dt_side_reads(const disk_tree *dt) {
+    if (dt->c) return cbt_get_stats(dt->c)->side_reads;
+    return 0;
+}

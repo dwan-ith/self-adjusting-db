@@ -66,5 +66,6 @@ nstore    *dt_store(disk_tree *dt);
 bool       dt_validate(disk_tree *dt);
 uint64_t   dt_shape_hash(disk_tree *dt);
 void       dt_root_digest(disk_tree *dt, uint8_t out[32]);
+uint64_t   dt_side_reads(const disk_tree *dt);
 
 #endif /* DISK_TREE_H */

@@ -155,6 +155,7 @@ static bool parse_wl(const char *s, wl_spec *out) {
     if (!strcmp(s, "ycsb-d"))  { out->rd=.95; out->ins=.05; out->dist=1; return true; }
     if (!strcmp(s, "ycsb-e"))  { out->scan=.95; out->ins=.05; out->dist=0; return true; }
     if (!strcmp(s, "ycsb-f"))  { out->rd=.50; out->rmw=.50; out->dist=0; return true; }
+    if (!strcmp(s, "insert"))  { out->ins=1.0; out->dist=2; return true; }
     if (!strcmp(s, "hotspot")) { out->rd=.95; out->wr=.05; out->dist=3; return true; }
     if (!strcmp(s, "uniform")) { out->rd=.95; out->wr=.05; out->dist=2; return true; }
     if (!strcmp(s, "multiphase")) { out->rd=.90; out->wr=.10; out->dist=5; return true; }
@@ -290,6 +291,9 @@ static bool parse_engine(const char *name, eng_class *cls, adse_config *ac) {
     if (!strcmp(name, "adse_ghost"))      { *cls = K_ADSE; ac->disk_tree = DT_BTREE; ac->policy = POL_GHOST; return true; }
     if (!strcmp(name, "adse_ackey"))      { *cls = K_ADSE; ac->disk_tree = DT_BTREE; ac->policy = POL_GHOST; ac->ackey_rule = true; return true; }
     if (!strcmp(name, "adse_simcanon"))   { *cls = K_ADSE; ac->disk_tree = DT_CANON; ac->policy = POL_MINISIM; return true; }
+    if (!strcmp(name, "adse_sim3canon"))  { *cls = K_ADSE; ac->disk_tree = DT_CANON; ac->policy = POL_MINISIM_3WAY; ac->digests = true; return true; }
+    if (!strcmp(name, "adse_sim3btree"))  { *cls = K_ADSE; ac->disk_tree = DT_BTREE; ac->policy = POL_MINISIM_3WAY; return true; }
+    if (!strcmp(name, "adse_sim3prolly")) { *cls = K_ADSE; ac->disk_tree = DT_PROLLY; ac->policy = POL_MINISIM_3WAY; ac->digests = true; return true; }
     if (!strcmp(name, "adse_canon_fix"))  {
         *cls = K_ADSE; ac->disk_tree = DT_CANON; ac->policy = POL_FIXED_50_50;
         ac->digests = true; ac->hot_share = 0.50;
@@ -412,7 +416,7 @@ int main(int argc, char **argv) {
     if (cls == K_ADSE) {
         ac.vsize = vs; ac.budget = budget; ac.seed = (uint64_t)seed * 101ull + 42; ac.sync_every = sync_every;
         const char *ds_env = getenv("DIGEST_SHARE");
-        if (ds_env) {
+        if (ds_env && ac.policy != POL_MINISIM_3WAY) {
             if (!strcmp(ds_env, "pin")) {
                 ac.digests = true; ac.digest_pin = true; ac.digest_split = false;
             } else if (!strcmp(ds_env, "shared") || !strcmp(ds_env, "-1")) {

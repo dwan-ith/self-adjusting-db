@@ -102,6 +102,7 @@ void    ns_set_digest_budget(nstore *s, size_t d_budget, bool split_on);
 void    ns_set_digest_pin_all(nstore *s, bool on);
 bool    ns_digest_pin_all(const nstore *s);
 size_t  ns_digest_resident_bytes(const nstore *s);
+size_t  ns_digest_total_bytes(const nstore *s);
 size_t  ns_resident_bytes(const nstore *s);
 size_t  ns_pinned_bytes(const nstore *s);
 size_t  ns_overhead_bytes(const nstore *s);   /* mapping table              */

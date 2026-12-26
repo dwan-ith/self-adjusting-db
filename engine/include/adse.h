@@ -28,6 +28,7 @@ typedef enum {
     POL_COST_MODEL       = 4,  /* device-calibrated Lagrangian cost controller */
     POL_MINISIM          = 6,  /* split chosen by miniature simulation (minisim.h) */
     POL_GHOST            = 7,  /* baseline: split moved by ghost-cache hits (ghost.h) */
+    POL_MINISIM_3WAY     = 8,  /* WP3: 3-way split (pages, records, digests) by minisim */
     POL_COST_MODEL_ADAPT = 5   /* POL_COST_MODEL + non-stationary decay adaptation */
 } adse_policy;
 

@@ -192,7 +192,8 @@ static size_t max_hot_bytes_allowed(const cost_ctrl *cc) {
     }
     if (cc->cfg.policy == POL_RECORD_ONLY) return (size_t)((double)avail * 0.95);
     if (cc->cfg.policy == POL_GHOST) return (size_t)((double)avail * ghost_share(cc->gh));
-    if (cc->cfg.policy == POL_MINISIM) return (size_t)((double)avail * minisim_current(cc->ms).share);
+    if (cc->cfg.policy == POL_MINISIM || cc->cfg.policy == POL_MINISIM_3WAY)
+        return (size_t)((double)avail * minisim_current(cc->ms).share);
     /* POL_COST_MODEL / POL_COST_MODEL_ADAPT: dynamic 0..92% governed by lambda_t */
     return (size_t)((double)avail * 0.92);
 }
@@ -679,11 +680,29 @@ void cc_tick(cost_ctrl *cc, uint64_t key, bool is_hot_hit) {
         update_shadow_price(cc);
         if (cc->ms) {
             size_t now = cacheable_bytes(cc), was = minisim_cacheable(cc->ms);
-            if (now + now / 16u < was || was + was / 16u < now) {
-                cc->ms = minisim_resize(cc->ms, now, (size_t)hi_bytes_per_rec(cc->hi), cc->cfg.budget / 50);
-                cc_refresh_budget(cc);
+            if (minisim_is_3way(cc->ms)) {
+                nstore *ns = dt_store(cc->dt);
+                size_t dpin = ns_digest_total_bytes(ns), wdpin = minisim_d_pin_bytes(cc->ms);
+                /* For 3-way, compare total budget available before digest pinning */
+                size_t raw_avail = now + (minisim_current(cc->ms).dig_pin ? dpin : 0);
+                if (raw_avail + raw_avail / 8u < was || was + was / 8u < raw_avail) {
+                    cc->ms = minisim_resize_3way(cc->ms, raw_avail, dpin,
+                                                 (size_t)hi_bytes_per_rec(cc->hi), cc->cfg.budget / 50);
+                    cc_refresh_budget(cc);
+                } else if (dpin > wdpin) {
+                    minisim_update_d_pin(cc->ms, dpin);
+                }
+                if (minisim_decide(cc->ms)) {
+                    ns_set_digest_pin_all(ns, minisim_current(cc->ms).dig_pin);
+                    cc_refresh_budget(cc);
+                }
+            } else {
+                if (now + now / 16u < was || was + was / 16u < now) {
+                    cc->ms = minisim_resize(cc->ms, now, (size_t)hi_bytes_per_rec(cc->hi), cc->cfg.budget / 50);
+                    cc_refresh_budget(cc);
+                }
+                minisim_decide(cc->ms);
             }
-            minisim_decide(cc->ms);
         }
     }
     /* Hard DRAM budget guard for ALL policies (prevents overshoot when inserts
@@ -784,14 +803,19 @@ cost_ctrl *cc_create(const adse_config *cfg, disk_tree *dt, hot_index *hi, freq_
     fe_set_saturating(fe, !is_cost);
     if (cfg->policy == POL_GHOST) cc->gh = ghost_create(cacheable_bytes(cc), (size_t)hi_bytes_per_rec(hi),
                                                          cfg->ackey_rule);
-    if (cfg->policy == POL_MINISIM) {
+    if (cfg->policy == POL_MINISIM || cfg->policy == POL_MINISIM_3WAY) {
         nstore *ns = dt_store(dt);
         size_t avail = cacheable_bytes(cc);
         /* Device costs are read once here: decisions never depend on live timings. */
         double ar, br, aw, bw;
         ns_get_device_model(ns, &ar, &br, &aw, &bw);
-        cc->ms = minisim_create(avail, (size_t)hi_bytes_per_rec(hi), cfg->budget / 50,
-                                ar + NS_BLOCK / br, aw + NS_BLOCK / bw, cc->rng);
+        if (cfg->policy == POL_MINISIM_3WAY)
+            cc->ms = minisim_create_3way(avail, ns_digest_total_bytes(ns),
+                                         (size_t)hi_bytes_per_rec(hi), cfg->budget / 50,
+                                         ar + NS_BLOCK / br, aw + NS_BLOCK / bw, cc->rng);
+        else
+            cc->ms = minisim_create(avail, (size_t)hi_bytes_per_rec(hi), cfg->budget / 50,
+                                    ar + NS_BLOCK / br, aw + NS_BLOCK / bw, cc->rng);
     }
     cc_refresh_budget(cc);
     return cc;
@@ -807,12 +831,18 @@ void cc_destroy(cost_ctrl *cc) {
     free(cc);
 }
 
+void cc_on_digest_sweep(cost_ctrl *cc, double d_reads, double d_writes) {
+    if (!cc || !cc->ms || !minisim_is_3way(cc->ms)) return;
+    minisim_digest_sweep(cc->ms, d_reads, d_writes);
+}
+
 void cc_print_sim(const cost_ctrl *cc) {
     if (!cc->ms) return;
     printf("    sim 1/%u, %llu switches:", 1u << minisim_shift(cc->ms), (unsigned long long)minisim_switches(cc->ms));
-    for (unsigned p = 0; p < MS_NPOL; p++) {
+    unsigned np = minisim_npol(cc->ms);
+    for (unsigned p = 0; p < np; p++) {
         ms_policy q; double c = minisim_cost(cc->ms, p, &q);
-        printf(" %.2f%s=%.2f", q.share, q.gate ? "g" : "", c);
+        printf(" %s%.2f%s=%.2f", q.dig_pin ? "pin+" : "", q.share, q.gate ? "g" : "", c);
     }
     printf("\n");
 }

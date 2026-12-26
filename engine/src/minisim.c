@@ -4,9 +4,13 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The candidate set. 0.95 is the largest record share any static policy uses. */
-static const ms_policy POL[MS_NPOL] = {
-    {0.00, false}, {0.50, false}, {0.95, false}, {0.95, true}
+/* The candidate sets. 0.95 is the largest record share any static policy uses. */
+static const ms_policy POL2[MS_NPOL] = {
+    {0.00, false, false}, {0.50, false, false}, {0.95, false, false}, {0.95, true, false}
+};
+static const ms_policy POL3[MS_MAX_POL] = {
+    {0.00, false, false}, {0.50, false, false}, {0.95, false, false}, {0.95, true, false},
+    {0.00, false, true},  {0.95, false, true}
 };
 
 #define MS_WINDOW   1024u  /* sampled accesses per decision window */
@@ -28,12 +32,15 @@ typedef struct {
 } shadow;
 
 struct minisim {
-    shadow   s[MS_NPOL];
-    unsigned shift, cur;
-    double   lr, lw, mass;
-    uint32_t in_win;
-    uint64_t rng, switches;
-    size_t   dram, cacheable;
+    shadow           s[MS_MAX_POL];
+    const ms_policy *pols;
+    unsigned         npol;
+    bool             is_3way;
+    unsigned         shift, cur;
+    double           lr, lw, mass;
+    uint32_t         in_win;
+    uint64_t         rng, switches;
+    size_t           dram, cacheable, d_pin_bytes;
 };
 
 static inline uint64_t mx(uint64_t z) {
@@ -124,7 +131,7 @@ static void step(minisim *m, unsigned p, uint32_t leaf, uint32_t bytes, uint64_t
     }
     ms_page *g = touch_page(m, s, leaf, bytes);
     if (wr) g->dirty = 1;
-    if (!way || freq < 2 || (POL[p].gate && !dense_ok)) return;
+    if (!way || freq < 2 || (m->pols[p].gate && !dense_ok)) return;
 
     unsigned v = 0, vc = 256;
     for (unsigned i = 0; i < MS_WAYS; i++) {
@@ -139,30 +146,38 @@ static void step(minisim *m, unsigned p, uint32_t leaf, uint32_t bytes, uint64_t
     else if (old.dirty) touch_page(m, s, old.leaf, bytes)->dirty = 1;
 }
 
-minisim *minisim_create(size_t cacheable, size_t rec, size_t max_bytes,
-                        double lr, double lw, uint64_t seed) {
+static minisim *build_sim(size_t cacheable, size_t d_pin_bytes, size_t rec,
+                          size_t max_bytes, double lr, double lw, uint64_t seed, bool is_3way) {
     minisim *m = (minisim *)calloc(1, sizeof *m);
     if (!m) abort();
     m->dram = sizeof *m;
     m->lr = lr > 0 ? lr : 1.0;
     m->lw = lw > 0 ? lw : m->lr;
     m->rng = seed;
+    m->is_3way = is_3way;
+    m->pols = is_3way ? POL3 : POL2;
+    m->npol = is_3way ? MS_MAX_POL : MS_NPOL;
     m->cacheable = cacheable;
+    m->d_pin_bytes = d_pin_bytes;
     if (rec < 16) rec = 16;
     /* Smallest shift whose metadata fits max_bytes and whose page count is not wasteful. */
     double shares = 0;
-    for (unsigned p = 0; p < MS_NPOL; p++) shares += POL[p].share;
+    for (unsigned p = 0; p < m->npol; p++) shares += m->pols[p].share;
     unsigned sh = 1;
     while (sh < 20 && (((double)(cacheable >> sh) / (double)rec) * shares * sizeof(ms_rec)
-                         + (double)(cacheable >> sh) / 2048.0 * MS_NPOL * 24.0 > (double)max_bytes
+                         + (double)(cacheable >> sh) / 2048.0 * (double)m->npol * 24.0 > (double)max_bytes
                        || (cacheable >> sh) / 4096 > MS_PAGES)) sh++;
     m->shift = sh;
-    size_t total = cacheable >> sh;
-    for (unsigned p = 0; p < MS_NPOL; p++) {
+    for (unsigned p = 0; p < m->npol; p++) {
         shadow *s = &m->s[p];
+        size_t eff_cache = cacheable;
+        if (m->pols[p].dig_pin) {
+            eff_cache = cacheable > d_pin_bytes ? (cacheable - d_pin_bytes) : 0;
+        }
+        size_t total = eff_cache >> sh;
         s->total = total;
         s->rec_bytes = rec;
-        s->sets = (uint32_t)(POL[p].share * (double)total / (double)rec / MS_WAYS);
+        s->sets = (uint32_t)(m->pols[p].share * (double)total / (double)rec / MS_WAYS);
         s->pslots = (uint32_t)(total / 2048 + 8);
         uint32_t b = 16;
         while (b < 2 * s->pslots) b <<= 1;
@@ -175,18 +190,41 @@ minisim *minisim_create(size_t cacheable, size_t rec, size_t max_bytes,
     return m;
 }
 
+minisim *minisim_create(size_t cacheable, size_t rec, size_t max_bytes,
+                        double lr, double lw, uint64_t seed) {
+    return build_sim(cacheable, 0, rec, max_bytes, lr, lw, seed, false);
+}
+
+minisim *minisim_create_3way(size_t cacheable, size_t d_pin_bytes, size_t rec,
+                             size_t max_bytes, double lr, double lw, uint64_t seed) {
+    return build_sim(cacheable, d_pin_bytes, rec, max_bytes, lr, lw, seed, true);
+}
+
 minisim *minisim_resize(minisim *m, size_t cacheable, size_t rec, size_t max_bytes) {
-    minisim *n = minisim_create(cacheable, rec, max_bytes, m->lr, m->lw, m->rng);
+    minisim *n = build_sim(cacheable, m->d_pin_bytes, rec, max_bytes, m->lr, m->lw, m->rng, m->is_3way);
     n->cur = m->cur;
     n->switches = m->switches;
     minisim_destroy(m);
     return n;
 }
-size_t minisim_cacheable(const minisim *m) { return m->cacheable; }
+
+minisim *minisim_resize_3way(minisim *m, size_t cacheable, size_t d_pin_bytes,
+                             size_t rec, size_t max_bytes) {
+    minisim *n = build_sim(cacheable, d_pin_bytes, rec, max_bytes, m->lr, m->lw, m->rng, true);
+    n->cur = m->cur;
+    n->switches = m->switches;
+    minisim_destroy(m);
+    return n;
+}
+size_t   minisim_cacheable(const minisim *m)   { return m->cacheable; }
+size_t   minisim_d_pin_bytes(const minisim *m) { return m->d_pin_bytes; }
+void     minisim_update_d_pin(minisim *m, size_t d_pin_bytes) { if (m) m->d_pin_bytes = d_pin_bytes; }
+unsigned minisim_npol(const minisim *m)        { return m->npol; }
+bool     minisim_is_3way(const minisim *m)     { return m->is_3way; }
 
 void minisim_destroy(minisim *m) {
     if (!m) return;
-    for (unsigned p = 0; p < MS_NPOL; p++) {
+    for (unsigned p = 0; p < m->npol; p++) {
         free(m->s[p].r); free(m->s[p].p); free(m->s[p].pix);
     }
     free(m);
@@ -199,17 +237,28 @@ bool minisim_sampled(const minisim *m, uint32_t leaf) {
 void minisim_access(minisim *m, uint32_t leaf, uint32_t bytes, uint64_t key, uint8_t freq,
                     uint16_t ep, bool dense_ok, bool wr, bool page_only) {
     if (!bytes) bytes = 4096;
-    for (unsigned p = 0; p < MS_NPOL; p++)
+    for (unsigned p = 0; p < m->npol; p++)
         step(m, p, leaf, bytes, key, freq, ep, dense_ok, wr, page_only);
     m->in_win++;
+}
+
+void minisim_digest_sweep(minisim *m, double d_reads, double d_writes) {
+    if (!m || !m->is_3way || (d_reads <= 0.0 && d_writes <= 0.0)) return;
+    double scale = 1.0 / (double)(1ull << m->shift);
+    double cost = (d_reads * m->lr + d_writes * m->lw) * scale;
+    for (unsigned p = 0; p < m->npol; p++) {
+        if (!m->pols[p].dig_pin) m->s[p].win += cost;
+    }
 }
 
 bool minisim_decide(minisim *m) {
     if (m->in_win < MS_WINDOW) return false;
     unsigned best = 0;
-    for (unsigned p = 0; p < MS_NPOL; p++) {
+    for (unsigned p = 0; p < m->npol; p++) {
         m->s[p].cost = m->s[p].cost * MS_DECAY + m->s[p].win;
         m->s[p].win = 0;
+        /* Disallow pinning digests if they exceed 90% of cacheable DRAM */
+        if (m->pols[p].dig_pin && m->d_pin_bytes >= (m->cacheable * 9u) / 10u) continue;
         if (m->s[p].cost < m->s[best].cost) best = p;
     }
     m->mass = m->mass * MS_DECAY + m->in_win;
@@ -220,11 +269,11 @@ bool minisim_decide(minisim *m) {
     return true;
 }
 
-ms_policy minisim_current(const minisim *m) { return POL[m->cur]; }
+ms_policy minisim_current(const minisim *m) { return m->pols[m->cur]; }
 size_t    minisim_dram_bytes(const minisim *m) { return m ? m->dram : 0; }
 unsigned  minisim_shift(const minisim *m) { return m->shift; }
 uint64_t  minisim_switches(const minisim *m) { return m->switches; }
 double    minisim_cost(const minisim *m, unsigned p, ms_policy *out) {
-    if (out) *out = POL[p];
+    if (out) *out = m->pols[p];
     return m->mass > 0 ? m->s[p].cost / m->mass : 0.0;
 }

@@ -164,7 +164,7 @@ struct nstore {
     uint32_t *dring; size_t ndring, cap_dring, dhand; /* separate ring when d_split_on */
     nid_t *oppins; size_t noppins, cap_oppins;
     size_t budget, resident, pinned;
-    size_t d_budget, d_resident;
+    size_t d_budget, d_resident, d_total;
     bool   d_split_on, d_pin_all;
     /* allocator */
     u64vec freel[NCLASS];                    /* free extents by size          */
@@ -479,7 +479,10 @@ void *ns_resize(nstore *s, nid_t id, uint32_t bytes) {
     if (bytes > x->bytes) memset((char *)nb + x->bytes, 0, bytes - x->bytes);
     s->resident += bytes;
     s->resident -= x->bytes;
-    if (x->flags & F_DIGEST) { s->d_resident += bytes; s->d_resident -= x->bytes; }
+    if (x->flags & F_DIGEST) {
+        s->d_resident += bytes; s->d_resident -= x->bytes;
+        s->d_total += bytes;    s->d_total -= x->bytes;
+    }
     if (x->flags & F_HOT) { s->pinned += bytes; s->pinned -= x->bytes; }
     x->buf = nb;
     x->bytes = bytes;
@@ -490,11 +493,14 @@ void *ns_resize(nstore *s, nid_t id, uint32_t bytes) {
 
 void ns_free(nstore *s, nid_t id) {
     ns_entry *x = &s->e[id];
+    if (x->flags & F_DIGEST) {
+        if (x->buf) s->d_resident -= x->bytes;
+        s->d_total -= x->bytes;
+    }
     if (x->buf) {
         free(x->buf);
         x->buf = NULL;
         s->resident -= x->bytes;
-        if (x->flags & F_DIGEST) s->d_resident -= x->bytes;
         if (x->flags & F_HOT) s->pinned -= x->bytes;
     }
     ring_del(s, id);
@@ -720,9 +726,11 @@ void ns_set_digest_class(nstore *s, nid_t id, bool on) {
     if (in_ring) ring_del(s, id);
     if (on) {
         x->flags |= F_DIGEST;
+        s->d_total += x->bytes;
         if (x->buf) s->d_resident += x->bytes;
     } else {
         x->flags &= (uint8_t)~F_DIGEST;
+        s->d_total -= x->bytes;
         if (x->buf) s->d_resident -= x->bytes;
     }
     if (in_ring) ring_add(s, id);
@@ -755,6 +763,7 @@ void ns_set_digest_pin_all(nstore *s, bool on) {
 }
 bool   ns_digest_pin_all(const nstore *s) { return s->d_pin_all; }
 size_t ns_digest_resident_bytes(const nstore *s) { return s->d_resident; }
+size_t ns_digest_total_bytes(const nstore *s) { return s->d_total; }
 size_t ns_resident_bytes(const nstore *s) { return s->resident; }
 size_t ns_pinned_bytes(const nstore *s) { return s->pinned; }
 size_t ns_overhead_bytes(const nstore *s) { return s->ne * (sizeof(ns_entry) + sizeof(uint16_t)); }

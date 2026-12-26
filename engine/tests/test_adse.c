@@ -189,6 +189,27 @@ static void test_canonical_independence(void) {
     printf("  canonical independence (DT_CANON + POL_COST_MODEL + crash): PASS (shape=%016llx)\n",
            (unsigned long long)shb);
     adse_close(b);
+
+    /* Also verify WP3 POL_MINISIM_3WAY + crash produces the exact same root digest */
+    adse_config c3 = make_cfg(DT_CANON, POL_MINISIM_3WAY, 256 * 1024, 64);
+    adse *c = adse_open(DB2, &c3, true);
+    for (size_t i = n; i > 0; i--) { mkval(v, i - 1, 77); adse_put(c, i - 1, v, VS); }
+    for (size_t i = 0; i < 4000; i++) {
+        uint64_t k = perm[mix(i + 7) % 120];
+        adse_get(c, k, NULL, NULL);
+        if ((i + 1) % 200 == 0) { uint8_t dtmp[32]; adse_root_digest(c, dtmp); }
+    }
+    adse_checkpoint(c);
+    for (size_t i = 0; i < n; i++) { mkval(v, perm[i], 1); adse_put(c, perm[i], v, VS); }
+    adse_commit(c);
+    adse_crash(c);
+    c = adse_open(DB2, &c3, false);
+    uint64_t shc = adse_shape_hash(c);
+    uint8_t dig_c[32]; adse_root_digest(c, dig_c);
+    CHECK(sha == shc && memcmp(dig_a, dig_c, 32) == 0, "canonical 3-way shape/digest diverged!");
+    printf("  canonical independence (DT_CANON + POL_MINISIM_3WAY + crash): PASS (shape=%016llx)\n",
+           (unsigned long long)shc);
+    adse_close(c);
     free(perm);
     cleanup();
 }
